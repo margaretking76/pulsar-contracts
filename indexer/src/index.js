@@ -141,6 +141,14 @@ app.listen(PORT, () => console.log(`API listening on port ${PORT}`));
 
 // ── Indexer ───────────────────────────────────────────────────────────────────
 
+// Event types the indexer watches and persists. Contract events whose first
+// topic is not in this set are ignored so downstream consumers only see
+// events they understand.
+const WATCHED_EVENT_TYPES = new Set([
+  'payment_archived',
+  'token_allowlist_updated',
+]);
+
 async function getLastIndexedLedger() {
   const { rows } = await db.query('SELECT MAX(ledger) AS last FROM events');
   return rows[0].last || 0;
@@ -247,6 +255,65 @@ async function handlePaymentArchived(event) {
   );
 }
 
+// Extract the allowlist action (add/remove/mode_change) and the affected token
+// address or mode value from a token_allowlist_updated event. The payload may
+// be a plain object, a JSON string, or an array of ScVal-like entries.
+function extractAllowlistUpdate(value) {
+  const result = { action: null, token: null, mode: null };
+
+  const visit = (node) => {
+    if (node == null) return;
+    if (typeof node === 'string') {
+      try {
+        const parsed = JSON.parse(node);
+        if (parsed && typeof parsed === 'object') {
+          visit(parsed);
+          return;
+        }
+      } catch (_) {
+        // not JSON; ignore raw strings
+      }
+      return;
+    }
+    if (Array.isArray(node)) {
+      for (const item of node) visit(item);
+      return;
+    }
+    if (typeof node === 'object') {
+      if (result.action == null) {
+        const action = node.action ?? node.Action;
+        if (action != null) result.action = String(action);
+      }
+      if (result.token == null) {
+        const token = node.token ?? node.Token ?? node.token_address ?? node.tokenAddress;
+        if (token != null) result.token = String(token);
+      }
+      if (result.mode == null) {
+        const mode = node.mode ?? node.Mode ?? node.allowlist_mode ?? node.allowlistMode;
+        if (mode != null) result.mode = String(mode);
+      }
+      for (const key of Object.keys(node)) {
+        visit(node[key]);
+      }
+    }
+  };
+
+  visit(value);
+  return result;
+}
+
+async function handleTokenAllowlistUpdated(event) {
+  const { action, token, mode } = extractAllowlistUpdate(event.value);
+  if (action == null) {
+    console.warn('token_allowlist_updated event missing action', event.txHash);
+    return;
+  }
+  logWithRequestId(
+    event.txHash ?? 'unknown',
+    `token_allowlist_updated action=${action} token=${token ?? '-'} mode=${mode ?? '-'}`
+  );
+}
+
 async function poll() {
   if (shuttingDown) return;
 
@@ -267,14 +334,27 @@ async function poll() {
       if (shuttingDown) break;
       const done = trackOperation();
       try {
-        await saveEvent({
+        const eventType = event.topic[0]?.toString() ?? 'unknown';
+        if (!WATCHED_EVENT_TYPES.has(eventType)) {
+          continue;
+        }
+
+        const normalized = {
           ledger: event.ledger,
           txHash: event.txHash,
           contractId: event.contractId,
-          type: event.topic[0]?.toString() ?? 'unknown',
+          type: eventType,
           topic: event.topic.map(t => t.toString()),
           value: event.value,
-        });
+        };
+
+        await saveEvent(normalized);
+
+        if (eventType === 'payment_archived') {
+          await handlePaymentArchived(normalized);
+        } else if (eventType === 'token_allowlist_updated') {
+          await handleTokenAllowlistUpdated(normalized);
+        }
       } finally {
         done();
       }

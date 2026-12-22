@@ -626,9 +626,11 @@ impl PaymentContract {
         helper::require_multi_admin(&env, admins)?;
         storage::set_token_allowlist_enabled(&env, enabled);
         storage::set_feature_flag(&env, &String::from_str(&env, "token_allowlist_enforced"), enabled);
+        // SC-072: unified allowlist event so the indexer/audit trail can
+        // observe mode changes alongside add/remove operations.
         env.events().publish(
-            (String::from_str(&env, "token_allowlist_mode_set"),),
-            enabled,
+            (String::from_str(&env, "token_allowlist_updated"),),
+            (String::from_str(&env, "mode_change"), enabled),
         );
         Ok(())
     }
@@ -699,9 +701,10 @@ impl PaymentContract {
         if storage::is_paused(&env) { return Err(PaymentError::ContractPaused); }
         helper::require_multi_admin(&env, admins)?;
         storage::set_token_allowed(&env, &token, true);
+        // SC-072: unified allowlist event (action = "add").
         env.events().publish(
-            (String::from_str(&env, "token_allowed"),),
-            token,
+            (String::from_str(&env, "token_allowlist_updated"),),
+            (String::from_str(&env, "add"), token),
         );
         Ok(())
     }
@@ -722,9 +725,10 @@ impl PaymentContract {
         if storage::is_paused(&env) { return Err(PaymentError::ContractPaused); }
         helper::require_multi_admin(&env, admins)?;
         storage::set_token_allowed(&env, &token, false);
+        // SC-072: unified allowlist event (action = "remove").
         env.events().publish(
-            (String::from_str(&env, "token_removed"),),
-            token,
+            (String::from_str(&env, "token_allowlist_updated"),),
+            (String::from_str(&env, "remove"), token),
         );
         Ok(())
     }

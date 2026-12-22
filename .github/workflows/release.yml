@@ -193,3 +193,80 @@ jobs:
           tags: |
             ghcr.io/${{ github.repository }}/analytics-service:${{ needs.check-version.outputs.version }}
             ghcr.io/${{ github.repository }}/analytics-service:latest
+
+  # DO-040: Deploy or upgrade the payment-processing contract on testnet.
+  # If a contract ID is already recorded (repository variable
+  # TESTNET_CONTRACT_ID), the new WASM is uploaded and the existing contract
+  # is upgraded in place via `stellar contract deploy --upgrade-to`, preserving
+  # historical state. Otherwise a fresh contract is deployed and its ID is
+  # persisted for subsequent releases.
+  deploy-testnet-contract:
+    name: Deploy/Upgrade Contract on Testnet (DO-040)
+    needs: [check-version, release]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    env:
+      STELLAR_NETWORK: testnet
+      CONTRACT_WASM: target/wasm32-unknown-unknown/release/payment_processing_contract.wasm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust wasm target
+        run: rustup target add wasm32-unknown-unknown
+
+      - name: Build contract WASM
+        run: cargo build --release --target wasm32-unknown-unknown -p payment-processing-contract
+
+      - name: Install Stellar CLI
+        run: |
+          cargo install --locked stellar-cli --features opt
+
+      - name: Configure Stellar identity
+        env:
+          STELLAR_SECRET_KEY: ${{ secrets.TESTNET_DEPLOYER_SECRET_KEY }}
+        run: |
+          if [ -z "$STELLAR_SECRET_KEY" ]; then
+            echo "::error::DO-040: TESTNET_DEPLOYER_SECRET_KEY secret is not configured."
+            exit 1
+          fi
+          stellar keys add deployer --secret-key "$STELLAR_SECRET_KEY"
+
+      - name: Deploy or upgrade contract
+        id: deploy
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXISTING_CONTRACT_ID: ${{ vars.TESTNET_CONTRACT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -n "${EXISTING_CONTRACT_ID}" ]; then
+            echo "Existing contract ID found (${EXISTING_CONTRACT_ID}); upgrading in place."
+            WASM_HASH=$(stellar contract upload \
+              --network "$STELLAR_NETWORK" \
+              --source deployer \
+              --wasm "$CONTRACT_WASM")
+            echo "Uploaded WASM hash: ${WASM_HASH}"
+            stellar contract deploy \
+              --network "$STELLAR_NETWORK" \
+              --source deployer \
+              --wasm-hash "$WASM_HASH" \
+              --upgrade-to "$WASM_HASH" \
+              --id "$EXISTING_CONTRACT_ID"
+            echo "contract_id=${EXISTING_CONTRACT_ID}" >> "$GITHUB_OUTPUT"
+            echo "mode=upgrade" >> "$GITHUB_OUTPUT"
+          else
+            echo "No existing contract ID found; performing fresh deployment."
+            NEW_CONTRACT_ID=$(stellar contract deploy \
+              --network "$STELLAR_NETWORK" \
+              --source deployer \
+              --wasm "$CONTRACT_WASM")
+            echo "Deployed new contract ID: ${NEW_CONTRACT_ID}"
+            echo "contract_id=${NEW_CONTRACT_ID}" >> "$GITHUB_OUTPUT"
+            echo "mode=fresh" >> "$GITHUB_OUTPUT"
+            gh variable set TESTNET_CONTRACT_ID --body "$NEW_CONTRACT_ID"
+          fi
+
+      - name: Report deployment result
+        run: |
+          echo "Deployment mode: ${{ steps.deploy.outputs.mode }}"
+          echo "Contract ID: ${{ steps.deploy.outputs.contract_id }}"

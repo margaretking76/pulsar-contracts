@@ -115,7 +115,45 @@ for the tag you are deploying, or follow
 [`docs/reproducible-builds.md`](reproducible-builds.md) to rebuild
 byte-for-byte and compare hashes yourself.
 
-Deploy to the public network:
+#### Upgrade vs. fresh deploy
+
+Before deploying, decide whether you are **upgrading an existing contract
+instance** or **deploying a fresh one**. The rule is:
+
+- **A contract ID is already recorded** (in your runbook, a secrets manager,
+  or the `CONTRACT_ID` GitHub Actions variable used by the automated
+  testnet/staging deploys): upload the new WASM and upgrade the existing
+  instance in place with `stellar contract deploy --upgrade-to`. This
+  preserves all historical state (admins, allowlists, merchant tiers,
+  payment records) and keeps the same contract address for integrators.
+- **No contract ID is recorded** (first deployment, or the previous instance
+  was intentionally retired): deploy a fresh instance. This creates a new
+  contract address and starts from empty state, so it requires re-running
+  [Step 4](#4-initialise) (`set_admin` and any allowlist configuration).
+
+Never deploy a fresh instance when a live contract ID exists unless you have
+explicitly decided to abandon the old instance's state — a fresh deploy
+silently orphans the previous contract's history and forces every integrator
+to switch addresses.
+
+Upload the new WASM and upgrade the existing instance:
+
+```bash
+# Upload the new WASM and capture its hash
+WASM_HASH=$(stellar contract upload \
+  --wasm target/wasm32-unknown-unknown/release/payment_processing_contract.wasm \
+  --source-account mainnet-deployer \
+  --network public)
+
+# Upgrade the existing contract instance in place (state is preserved)
+stellar contract deploy \
+  --wasm-hash "$WASM_HASH" \
+  --source-account mainnet-deployer \
+  --network public \
+  --upgrade-to "$CONTRACT_ID"
+```
+
+If no contract ID exists yet, deploy a fresh instance instead:
 
 ```bash
 stellar contract deploy \
@@ -129,6 +167,10 @@ This prints a contract address starting with `C`. Save it immediately:
 ```bash
 export CONTRACT_ID="<address printed above>"
 ```
+
+After an upgrade, `set_admin` does **not** need to be called again — the
+existing admin configuration and all other contract state are retained. Skip
+to [Step 5](#5-verify) to confirm the new version is live.
 
 ### 4. Initialise
 
@@ -316,6 +358,20 @@ Notes for production:
 - To roll back, change `RELEASE_TAG` to the previous release and re-run
   `docker compose pull && docker compose up -d`.
 
+### Hosted-service reliability expectations
+
+The indexer, webhook, and analytics-service images above are **self-hosted**:
+you run them on your own infrastructure and are responsible for their
+availability, backups, and incident response. The project does not currently
+operate a managed/hosted offering for these services, so no uptime or support
+commitment applies to self-hosted deployments.
+
+If you are designing against a hosted/managed deployment, or want to know the
+target uptime, maintenance windows, incident response times, and data
+retention policy that the project documents for hosted services, see
+[`docs/SLA.md`](SLA.md). That document also spells out the distinction
+between self-hosted and hosted/managed responsibilities.
+
 ## See also
 
 - [`README.md`](../README.md) — local/testnet setup, environment seeding,
@@ -324,6 +380,9 @@ Notes for production:
 - [`docs/reproducible-builds.md`](reproducible-builds.md) — rebuilding the
   WASM byte-for-byte to verify what was deployed.
 - [`docs/security-audit.md`](security-audit.md) — audit status and scope.
+- [`docs/SLA.md`](SLA.md) — service-level targets (uptime, maintenance
+  windows, incident response, data retention) and the self-hosted vs.
+  hosted/managed distinction.
 - [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) — the
   `deploy-staging` (Futurenet) and `deploy-testnet` jobs this guide's
   mainnet flow mirrors (staging and testnet deploys are automated in CI;

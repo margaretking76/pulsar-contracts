@@ -287,6 +287,23 @@ pub struct AdminConfig {
     pub threshold: u32,
 }
 
+// ── Token allowlist ───────────────────────────────────────────────────────────
+
+/// Action performed on the token allowlist (SC-072).
+///
+/// Emitted as part of the `token_allowlist_updated` event so the indexer and
+/// audit systems can distinguish additions, removals and mode changes.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TokenAllowlistAction {
+    /// A token was added to the allowlist (`add_allowed_token`).
+    Add,
+    /// A token was removed from the allowlist (`remove_allowed_token`).
+    Remove,
+    /// The allowlist mode was toggled (`set_token_allowlist_mode`).
+    ModeChange,
+}
+
 // ── Subscription ──────────────────────────────────────────────────────────────
 
 /// Defines the recurring payment terms for a subscription.

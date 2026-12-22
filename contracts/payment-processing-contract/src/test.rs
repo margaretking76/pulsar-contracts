@@ -4100,3 +4100,156 @@ fn test_payment_non_allowlisted_token_accepted_after_allowlist_explicitly_disabl
     );
     assert_ne!(result, Err(Ok(PaymentError::TokenNotAllowed)));
 }
+
+// ── SC-072: token_allowlist_updated event tests ───────────────────────────────
+
+/// SC-072: Collect all `token_allowlist_updated` events emitted after
+/// `start_index`, returning `(action, token_or_mode)` for each one.
+fn token_allowlist_updated_events(env: &Env, start_index: usize) -> Vec<(soroban_sdk::Symbol, soroban_sdk::Val)> {
+    let topic = soroban_sdk::Symbol::new(env, "token_allowlist_updated");
+    let all = env.events().all();
+    let mut result = Vec::new(env);
+    for i in start_index..all.len() {
+        let (_contract, topics, data) = all.get(i).unwrap();
+        if topics.len() > 0 && topics.get(0).unwrap() == topic.clone().into() {
+            let (action, value): (soroban_sdk::Symbol, soroban_sdk::Val) = data.try_into().unwrap();
+            result.push_back((action, value));
+        }
+    }
+    result
+}
+
+/// SC-072: `add_allowed_token` must emit a `token_allowlist_updated` event
+/// with action `add` and the token address as payload.
+#[test]
+fn test_add_allowed_token_emits_event() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    let token = create_token(&env, &admin);
+    client.set_admin(&admins(&env, &admin), &1);
+
+    let before = env.events().all().len();
+    client.add_allowed_token(&admins(&env, &admin), &token);
+
+    let events = token_allowlist_updated_events(&env, before);
+    assert_eq!(events.len(), 1, "exactly one token_allowlist_updated event expected");
+    let (action, value) = events.get(0).unwrap();
+    assert_eq!(action, soroban_sdk::Symbol::new(&env, "add"));
+    let emitted_token: Address = value.try_into_val(&env).unwrap();
+    assert_eq!(emitted_token, token);
+}
+
+/// SC-072: `remove_allowed_token` must emit a `token_allowlist_updated` event
+/// with action `remove` and the token address as payload.
+#[test]
+fn test_remove_allowed_token_emits_event() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    let token = create_token(&env, &admin);
+    client.set_admin(&admins(&env, &admin), &1);
+    client.add_allowed_token(&admins(&env, &admin), &token);
+
+    let before = env.events().all().len();
+    client.remove_allowed_token(&admins(&env, &admin), &token);
+
+    let events = token_allowlist_updated_events(&env, before);
+    assert_eq!(events.len(), 1, "exactly one token_allowlist_updated event expected");
+    let (action, value) = events.get(0).unwrap();
+    assert_eq!(action, soroban_sdk::Symbol::new(&env, "remove"));
+    let emitted_token: Address = value.try_into_val(&env).unwrap();
+    assert_eq!(emitted_token, token);
+}
+
+/// SC-072: `set_token_allowlist_mode` must emit a `token_allowlist_updated`
+/// event with action `mode_change` and the new mode value as payload.
+#[test]
+fn test_set_token_allowlist_mode_emits_event() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    client.set_admin(&admins(&env, &admin), &1);
+
+    let before = env.events().all().len();
+    client.set_token_allowlist_mode(&admins(&env, &admin), &true);
+
+    let events = token_allowlist_updated_events(&env, before);
+    assert_eq!(events.len(), 1, "exactly one token_allowlist_updated event expected");
+    let (action, value) = events.get(0).unwrap();
+    assert_eq!(action, soroban_sdk::Symbol::new(&env, "mode_change"));
+    let emitted_mode: bool = value.try_into_val(&env).unwrap();
+    assert!(emitted_mode);
+
+    // Flipping the mode back must emit a second event carrying `false`.
+    let before_second = env.events().all().len();
+    client.set_token_allowlist_mode(&admins(&env, &admin), &false);
+    let events = token_allowlist_updated_events(&env, before_second);
+    assert_eq!(events.len(), 1);
+    let (action, value) = events.get(0).unwrap();
+    assert_eq!(action, soroban_sdk::Symbol::new(&env, "mode_change"));
+    let emitted_mode: bool = value.try_into_val(&env).unwrap();
+    assert!(!emitted_mode);
+}
+
+// ── SC-073: resolve_dispute multi-admin threshold tests ───────────────────────
+
+/// SC-073: `resolve_dispute` must enforce the multi-admin governance threshold.
+/// A single admin must be rejected when the configured threshold is greater
+/// than one, and resolution must succeed only once the threshold is met.
+#[test]
+fn test_resolve_dispute_requires_multi_admin_threshold() {
+    let (env, client) = setup();
+    let admin1 = Address::generate(&env);
+    let admin2 = Address::generate(&env);
+    let merchant = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let token = create_token(&env, &admin1);
+
+    // Configure two admins with a threshold of 2.
+    let mut admin_list = Vec::new(&env);
+    admin_list.push_back(admin1.clone());
+    admin_list.push_back(admin2.clone());
+    client.set_admin(&admin_list, &2);
+
+    client.register_merchant(
+        &merchant,
+        &str(&env, "Store"),
+        &str(&env, "desc"),
+        &str(&env, "c@c.com"),
+        &MerchantCategory::Retail,
+        &None,
+    );
+    mint(&env, &token, &payer, 5000);
+
+    let order = make_order(&env, &merchant, &payer, &token);
+    let (_pk, sig) = sign_order(&env, &order);
+    client.process_payment_with_signature(&payer, &order, &sig, &zero_key(&env));
+
+    client.initiate_refund(
+        &payer,
+        &bytes(&env, "REFUND_MULTI"),
+        &bytes(&env, "ORDER_001"),
+        &500,
+        &str(&env, "disputed"),
+    );
+    client.reject_refund(&merchant, &bytes(&env, "REFUND_MULTI"), &None);
+    client.dispute_refund(&payer, &bytes(&env, "REFUND_MULTI"), &str(&env, "escalating"));
+    assert_eq!(
+        client.get_refund_status(&bytes(&env, "REFUND_MULTI")),
+        RefundStatus::Disputed
+    );
+
+    // A single admin below the threshold of 2 must be rejected.
+    let single_admin = admins(&env, &admin1);
+    let result = client.try_resolve_dispute(&single_admin, &bytes(&env, "REFUND_MULTI"), &true);
+    assert_eq!(result, Err(Ok(PaymentError::Unauthorized)));
+    assert_eq!(
+        client.get_refund_status(&bytes(&env, "REFUND_MULTI")),
+        RefundStatus::Disputed
+    );
+
+    // Meeting the threshold of 2 admins must succeed.
+    client.resolve_dispute(&admin_list, &bytes(&env, "REFUND_MULTI"), &true);
+    assert_eq!(
+        client.get_refund_status(&bytes(&env, "REFUND_MULTI")),
+        RefundStatus::Completed
+    );
+}
