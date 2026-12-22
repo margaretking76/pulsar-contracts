@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   SorobanRpc,
   TransactionBuilder,
@@ -84,6 +84,51 @@ export function CheckoutWidget({
   const [walletAddress, setWalletAddress] = useState<string | null>(null);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const { state, execute, reset } = useContractCall<null>();
+  const confirmDialogRef = useRef<HTMLDivElement | null>(null);
+  const confirmTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const cancelButtonRef = useRef<HTMLButtonElement | null>(null);
+
+  // Move focus into the dialog when it opens and restore it when it closes.
+  useEffect(() => {
+    if (confirmOpen) {
+      cancelButtonRef.current?.focus();
+    } else {
+      confirmTriggerRef.current?.focus();
+    }
+  }, [confirmOpen]);
+
+  // Close the dialog on Escape and keep focus inside it while open.
+  useEffect(() => {
+    if (!confirmOpen) return;
+
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        setConfirmOpen(false);
+        return;
+      }
+      if (event.key !== "Tab") return;
+
+      const dialog = confirmDialogRef.current;
+      if (!dialog) return;
+      const focusable = dialog.querySelectorAll<HTMLElement>(
+        'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+      );
+      if (focusable.length === 0) return;
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      if (event.shiftKey && document.activeElement === first) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && document.activeElement === last) {
+        event.preventDefault();
+        first.focus();
+      }
+    }
+
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
+  }, [confirmOpen]);
 
   async function connectWallet() {
     const freighter = (window as any).freighter;
@@ -143,7 +188,7 @@ export function CheckoutWidget({
     <div className="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-6 max-w-sm w-full shadow-sm space-y-4">
       <h2 className="text-lg font-semibold text-[var(--color-text)]">{t("checkout.title")}</h2>
 
-      <dl className="text-sm space-y-1 text-[var(--color-text-muted)]">
+      <dl className="text-sm space-y-1 text-[var(--color-text)]">
         <div className="flex justify-between">
           <dt>{t("checkout.order")}</dt>
           <dd className="font-mono text-[var(--color-text)]">{orderId}</dd>
@@ -171,6 +216,7 @@ export function CheckoutWidget({
         <>
           {!walletAddress ? (
             <button
+              type="button"
               onClick={connectWallet}
               className="w-full rounded-lg bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-white py-2 px-4 text-sm font-medium transition-colors"
             >
@@ -178,10 +224,12 @@ export function CheckoutWidget({
             </button>
           ) : (
             <div className="space-y-2">
-              <p className="text-xs text-[var(--color-text-muted)] truncate">
+              <p className="text-xs text-[var(--color-text)] truncate">
                 {t("checkout.connected")}: <span className="font-mono">{walletAddress}</span>
               </p>
               <button
+                ref={confirmTriggerRef}
+                type="button"
                 onClick={() => setConfirmOpen(true)}
                 disabled={state.status === "loading"}
                 className="w-full rounded-lg bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] disabled:opacity-50 text-white py-2 px-4 text-sm font-medium transition-colors flex items-center justify-center gap-2"
@@ -198,21 +246,49 @@ export function CheckoutWidget({
       )}
 
       {state.status === "error" && (
-        <button onClick={reset} className="text-xs text-[var(--color-text-muted)] underline">
+        <button
+          type="button"
+          onClick={reset}
+          className="text-xs text-[var(--color-text)] underline"
+        >
           {t("checkout.tryAgain")}
         </button>
       )}
       {confirmOpen && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-xl p-6 space-y-3 max-w-sm w-full">
-            <h3 className="font-semibold">Confirm Payment</h3>
-            <p>Type: Payment</p>
-            <p>Amount: {amount}</p>
-            <p>Recipient: {merchantAddress}</p>
-            <p>Estimated fees: ~2.0 XLM</p>
+          <div
+            ref={confirmDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="checkout-confirm-title"
+            aria-describedby="checkout-confirm-details"
+            className="bg-white text-gray-900 rounded-xl p-6 space-y-3 max-w-sm w-full"
+          >
+            <h3 id="checkout-confirm-title" className="font-semibold text-gray-900">
+              Confirm Payment
+            </h3>
+            <div id="checkout-confirm-details" className="space-y-1 text-gray-900">
+              <p>Type: Payment</p>
+              <p>Amount: {amount}</p>
+              <p>Recipient: {merchantAddress}</p>
+              <p>Estimated fees: ~2.0 XLM</p>
+            </div>
             <div className="flex gap-2">
-              <button onClick={() => { setConfirmOpen(false); handlePay(); }} className="flex-1 bg-blue-600 text-white py-2 rounded">Confirm</button>
-              <button onClick={() => setConfirmOpen(false)} className="flex-1 border py-2 rounded">Cancel</button>
+              <button
+                type="button"
+                onClick={() => { setConfirmOpen(false); handlePay(); }}
+                className="flex-1 bg-blue-700 text-white py-2 rounded"
+              >
+                Confirm
+              </button>
+              <button
+                ref={cancelButtonRef}
+                type="button"
+                onClick={() => setConfirmOpen(false)}
+                className="flex-1 border border-gray-500 text-gray-900 py-2 rounded"
+              >
+                Cancel
+              </button>
             </div>
           </div>
         </div>

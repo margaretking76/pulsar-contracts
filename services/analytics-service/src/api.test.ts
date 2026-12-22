@@ -1,6 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import request from 'supertest';
 import { createApp } from './api';
+import { AnalyticsCache } from './cache';
 
 describe('analytics API authentication', () => {
   const validKey = 'test-analytics-key';
@@ -52,5 +53,62 @@ describe('analytics API authentication', () => {
         .set('Authorization', `Bearer ${validKey}`);
       expect(auth.status).toBe(200);
     }
+  });
+});
+
+describe('analytics cache metrics', () => {
+  const validKey = 'test-analytics-key';
+  let app: ReturnType<typeof createApp>;
+
+  beforeEach(() => {
+    process.env.ANALYTICS_API_KEYS = validKey;
+    app = createApp();
+  });
+
+  afterEach(() => {
+    delete process.env.ANALYTICS_API_KEYS;
+  });
+
+  it('counts hits and misses in AnalyticsCache', async () => {
+    const cache = new AnalyticsCache<number>(60_000);
+    expect(cache.hitCount).toBe(0);
+    expect(cache.missCount).toBe(0);
+
+    // First get is a miss
+    expect(cache.get('a')).toBeUndefined();
+    expect(cache.missCount).toBe(1);
+    expect(cache.hitCount).toBe(0);
+
+    // getOrCompute on a missing key computes and counts a miss
+    const computed = await cache.getOrCompute('a', async () => 42);
+    expect(computed).toBe(42);
+    expect(cache.missCount).toBe(2);
+    expect(cache.hitCount).toBe(0);
+
+    // Subsequent get is a hit
+    expect(cache.get('a')).toBe(42);
+    expect(cache.hitCount).toBe(1);
+    expect(cache.missCount).toBe(2);
+
+    // getOrCompute on a cached key is a hit and does not recompute
+    let calls = 0;
+    const cached = await cache.getOrCompute('a', async () => {
+      calls += 1;
+      return 99;
+    });
+    expect(cached).toBe(42);
+    expect(calls).toBe(0);
+    expect(cache.hitCount).toBe(2);
+    expect(cache.missCount).toBe(2);
+  });
+
+  it('exposes cache hit/miss counters on /health', async () => {
+    const res = await request(app)
+      .get('/health')
+      .set('Authorization', `Bearer ${validKey}`);
+    expect(res.status).toBe(200);
+    expect(res.body.cache).toBeDefined();
+    expect(typeof res.body.cache.hitCount).toBe('number');
+    expect(typeof res.body.cache.missCount).toBe('number');
   });
 });

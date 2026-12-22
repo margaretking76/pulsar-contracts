@@ -207,6 +207,37 @@ The following jobs in `.github/workflows/ci.yml` must all pass before merging:
 - `security-audit` — `cargo audit` reports no known vulnerabilities
 - `deny` — `cargo deny check` (licence and duplicate-crate policy)
 - `coverage` — line coverage must be at or above `COVERAGE_THRESHOLD` (default 80%); fails the job otherwise
+- `accessibility` — automated `axe-core` / `@axe-core/playwright` scan of the main frontend views reports zero WCAG 2.1 AA violations
+
+### Accessibility requirement
+
+The frontend is scanned automatically for accessibility regressions using
+[`axe-core`](https://github.com/dequelabs/axe-core) via
+[`@axe-core/playwright`](https://github.com/dequelabs/axe-core-npm/tree/develop/packages/playwright).
+The scan runs in CI against the main rendered views:
+
+- `CheckoutWidget`
+- `PaymentTable`
+- `AdminPanel`
+
+The `accessibility` CI job fails (and blocks the merge) if **any** WCAG 2.1 AA
+violation is reported, and it uploads the generated accessibility report as a
+CI artifact for review.
+
+**Zero-violation requirement:** contributors must keep the accessibility scan
+at **zero WCAG 2.1 AA violations**. Before opening a PR that touches the
+frontend, run the accessibility tests locally and fix any violations they
+report:
+
+```bash
+cd frontend
+npm install
+npx playwright install --with-deps chromium
+npm run test:a11y
+```
+
+If a violation cannot be fixed in the same PR, do not merge the change — open
+an issue describing the violation and the affected view instead.
 
 ### Coverage requirement
 

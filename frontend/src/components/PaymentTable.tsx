@@ -11,11 +11,13 @@ interface Props {
   tokenSymbol?: string;
 }
 
+// Colors chosen to meet WCAG 2.1 AA contrast (>= 4.5:1) on white backgrounds.
 const STATUS_COLOR: Record<string, string> = {
-  Completed: "#22c55e",
-  PartiallyRefunded: "#f59e0b",
-  FullyRefunded: "#3b82f6",
+  Completed: "#15803d",
+  PartiallyRefunded: "#b45309",
+  FullyRefunded: "#1d4ed8",
 };
+const STATUS_FALLBACK_COLOR = "#475569";
 
 export function PaymentTable({
   records,
@@ -35,6 +37,8 @@ export function PaymentTable({
       toggleExpanded(orderId);
     }
   };
+
+  const detailId = (orderId: string) => `payment-detail-${orderId}`;
 
   const formatAmount = (amount: string | number) =>
     `${formatStroops(amount, tokenDecimals)} ${tokenSymbol}`;
@@ -63,14 +67,19 @@ export function PaymentTable({
               const isExpanded = expandedId === record.order_id;
               return (
                 <React.Fragment key={record.order_id}>
-                  <tr
-                    className="payment-table__row"
-                    tabIndex={0}
-                    aria-expanded={isExpanded}
-                    onClick={() => toggleExpanded(record.order_id)}
-                    onKeyDown={(event) => handleKeyDown(event, record.order_id)}
-                  >
-                    <td className="payment-table__mono">{record.order_id}</td>
+                  <tr className="payment-table__row">
+                    <td className="payment-table__mono">
+                      <button
+                        type="button"
+                        className="payment-table__toggle"
+                        aria-expanded={isExpanded}
+                        aria-controls={detailId(record.order_id)}
+                        onClick={() => toggleExpanded(record.order_id)}
+                        onKeyDown={(event) => handleKeyDown(event, record.order_id)}
+                      >
+                        {record.order_id}
+                      </button>
+                    </td>
                     <td className="payment-table__mono">
                       {record.merchant_address.slice(0, 8)}…{record.merchant_address.slice(-4)}
                     </td>
@@ -80,13 +89,18 @@ export function PaymentTable({
                     <td>{formatAmount(record.amount)}</td>
                     <td>{new Date(record.paid_at * 1000).toLocaleString()}</td>
                     <td>
-                      <span style={{ color: STATUS_COLOR[record.status] ?? "#64748b", fontWeight: 600 }}>
+                      <span
+                        style={{
+                          color: STATUS_COLOR[record.status] ?? STATUS_FALLBACK_COLOR,
+                          fontWeight: 600,
+                        }}
+                      >
                         {record.status}
                       </span>
                     </td>
                   </tr>
                   {isExpanded && (
-                    <tr className="payment-table__detail">
+                    <tr className="payment-table__detail" id={detailId(record.order_id)}>
                       <td colSpan={6}>
                         <dl className="payment-table__detail-list">
                           <div><dt>Order ID</dt><dd className="payment-table__mono">{record.order_id}</dd></div>
@@ -96,7 +110,12 @@ export function PaymentTable({
                           <div><dt>Date</dt><dd>{new Date(record.paid_at * 1000).toLocaleString()}</dd></div>
                           <div>
                             <dt>Status</dt>
-                            <dd style={{ color: STATUS_COLOR[record.status] ?? "#64748b", fontWeight: 600 }}>
+                            <dd
+                              style={{
+                                color: STATUS_COLOR[record.status] ?? STATUS_FALLBACK_COLOR,
+                                fontWeight: 600,
+                              }}
+                            >
                               {record.status}
                             </dd>
                           </div>
@@ -114,29 +133,41 @@ export function PaymentTable({
         {records.map((record) => {
           const isExpanded = expandedId === record.order_id;
           return (
-            <li
-              className="payment-table__card"
-              key={record.order_id}
-              tabIndex={0}
-              aria-expanded={isExpanded}
-              onClick={() => toggleExpanded(record.order_id)}
-              onKeyDown={(event) => handleKeyDown(event, record.order_id)}
-            >
+            <li className="payment-table__card" key={record.order_id}>
               <dl>
-                <div><dt>Order ID</dt><dd className="payment-table__mono">{record.order_id}</dd></div>
+                <div>
+                  <dt>Order ID</dt>
+                  <dd className="payment-table__mono">
+                    <button
+                      type="button"
+                      className="payment-table__toggle"
+                      aria-expanded={isExpanded}
+                      aria-controls={detailId(record.order_id)}
+                      onClick={() => toggleExpanded(record.order_id)}
+                      onKeyDown={(event) => handleKeyDown(event, record.order_id)}
+                    >
+                      {record.order_id}
+                    </button>
+                  </dd>
+                </div>
                 <div><dt>Merchant</dt><dd className="payment-table__mono">{record.merchant_address}</dd></div>
                 <div><dt>Token</dt><dd className="payment-table__mono">{record.token}</dd></div>
                 <div><dt>Amount</dt><dd>{formatAmount(record.amount)}</dd></div>
                 <div><dt>Date</dt><dd>{new Date(record.paid_at * 1000).toLocaleString()}</dd></div>
                 <div>
                   <dt>Status</dt>
-                  <dd style={{ color: STATUS_COLOR[record.status] ?? "#64748b", fontWeight: 600 }}>
+                  <dd
+                    style={{
+                      color: STATUS_COLOR[record.status] ?? STATUS_FALLBACK_COLOR,
+                      fontWeight: 600,
+                    }}
+                  >
                     {record.status}
                   </dd>
                 </div>
               </dl>
               {isExpanded && (
-                <div className="payment-table__card-detail">
+                <div className="payment-table__card-detail" id={detailId(record.order_id)}>
                   <p><strong>Full order ID:</strong> <span className="payment-table__mono">{record.order_id}</span></p>
                   <p><strong>Full merchant address:</strong> <span className="payment-table__mono">{record.merchant_address}</span></p>
                   <p><strong>Full token address:</strong> <span className="payment-table__mono">{record.token}</span></p>

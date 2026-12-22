@@ -102,6 +102,7 @@ function AdminPanelContent({
       <div className="flex flex-col items-center justify-center min-h-[200px] gap-4">
         <p className="text-[var(--color-text-muted)] text-sm">Connect your admin wallet to continue.</p>
         <button
+          type="button"
           onClick={auth.connect}
           className="rounded-lg bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] text-white py-2 px-6 text-sm font-medium transition-colors"
         >
@@ -123,7 +124,7 @@ function AdminPanelContent({
     return (
       <div className="space-y-3">
         <ErrorMessage message={`Failed to verify admin access: ${auth.error}`} />
-        <button onClick={auth.disconnect} className="underline text-sm text-[var(--color-text-muted)]">
+        <button type="button" onClick={auth.disconnect} className="underline text-sm text-[var(--color-text-muted)]">
           Disconnect
         </button>
       </div>
@@ -134,7 +135,7 @@ function AdminPanelContent({
     return (
       <div className="rounded-md bg-red-50 dark:bg-red-900/30 border border-red-300 dark:border-red-700 p-4 text-sm text-red-700 dark:text-red-300">
         Connected address is not the contract admin.{" "}
-        <button onClick={auth.disconnect} className="underline">Disconnect</button>
+        <button type="button" onClick={auth.disconnect} className="underline">Disconnect</button>
       </div>
     );
   }
@@ -146,15 +147,21 @@ function AdminPanelContent({
         <h1 className="text-xl font-semibold text-[var(--color-text)]">Admin Panel</h1>
         <div className="flex items-center gap-3 text-xs text-[var(--color-text-muted)]">
           <span className="font-mono truncate max-w-[160px]">{auth.address}</span>
-          <button onClick={auth.disconnect} className="underline">Disconnect</button>
+          <button type="button" onClick={auth.disconnect} className="underline">Disconnect</button>
         </div>
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-2 border-b border-[var(--color-border)]">
+      <div role="tablist" aria-label="Admin sections" className="flex gap-2 border-b border-[var(--color-border)]">
         {(["stats", "merchants", "log"] as const).map(t => (
           <button
             key={t}
+            id={`admin-tab-${t}`}
+            role="tab"
+            type="button"
+            aria-selected={tab === t}
+            aria-controls={`admin-panel-${t}`}
+            tabIndex={tab === t ? 0 : -1}
             onClick={() => setTab(t)}
             className={`pb-2 px-3 text-sm font-medium capitalize transition-colors ${
               tab === t
@@ -169,8 +176,14 @@ function AdminPanelContent({
 
       {/* Stats tab */}
       {tab === "stats" && (
-        <div className="space-y-3">
+        <div
+          id="admin-panel-stats"
+          role="tabpanel"
+          aria-labelledby="admin-tab-stats"
+          className="space-y-3"
+        >
           <button
+            type="button"
             onClick={loadStats}
             disabled={statsCall.state.status === "loading"}
             className="rounded-lg bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] disabled:opacity-50 text-white py-1.5 px-4 text-sm font-medium transition-colors flex items-center gap-2"
@@ -194,6 +207,7 @@ function AdminPanelContent({
           )}
           <div className="pt-2">
             <button
+              type="button"
               onClick={handleCleanup}
               disabled={cleanupCall.state.status === "loading"}
               className="rounded-lg border border-[var(--color-border)] hover:bg-[var(--color-surface)] disabled:opacity-50 text-[var(--color-text)] py-1.5 px-4 text-sm transition-colors flex items-center gap-2"
@@ -208,8 +222,14 @@ function AdminPanelContent({
 
       {/* Merchants tab */}
       {tab === "merchants" && (
-        <div className="space-y-3">
+        <div
+          id="admin-panel-merchants"
+          role="tabpanel"
+          aria-labelledby="admin-tab-merchants"
+          className="space-y-3"
+        >
           <button
+            type="button"
             onClick={loadMerchants}
             disabled={merchantsCall.state.status === "loading"}
             className="rounded-lg bg-[var(--color-primary)] hover:bg-[var(--color-primary-hover)] disabled:opacity-50 text-white py-1.5 px-4 text-sm font-medium transition-colors flex items-center gap-2"
@@ -231,12 +251,13 @@ function AdminPanelContent({
           {deactivateCall.state.status === "error" && <ErrorMessage message={deactivateCall.state.message} />}
           {merchants.length > 0 && (
             <table className="w-full text-sm border-collapse">
+              <caption className="sr-only">Registered merchants</caption>
               <thead>
                 <tr className="text-left text-[var(--color-text-muted)] border-b border-[var(--color-border)]">
-                  <th className="py-2 pr-4">Address</th>
-                  <th className="py-2 pr-4">Name</th>
-                  <th className="py-2 pr-4">Status</th>
-                  <th className="py-2">Action</th>
+                  <th scope="col" className="py-2 pr-4">Address</th>
+                  <th scope="col" className="py-2 pr-4">Name</th>
+                  <th scope="col" className="py-2 pr-4">Status</th>
+                  <th scope="col" className="py-2">Action</th>
                 </tr>
               </thead>
               <tbody>
@@ -245,16 +266,18 @@ function AdminPanelContent({
                     <td className="py-2 pr-4 font-mono text-xs truncate max-w-[140px]">{m.address}</td>
                     <td className="py-2 pr-4">{m.name}</td>
                     <td className="py-2 pr-4">
-                      <span className={`text-xs font-medium ${m.active ? "text-green-600 dark:text-green-400" : "text-red-500 dark:text-red-400"}`}>
+                      <span className={`text-xs font-medium ${m.active ? "text-green-700 dark:text-green-400" : "text-red-700 dark:text-red-400"}`}>
                         {m.active ? "Active" : "Inactive"}
                       </span>
                     </td>
                     <td className="py-2">
                       {m.active && (
                         <button
+                          type="button"
                           onClick={() => setPendingDeactivation(m)}
                           disabled={deactivateCall.state.status === "loading"}
-                          className="text-xs text-red-600 dark:text-red-400 underline disabled:opacity-50"
+                          aria-label={`Deactivate merchant ${m.name}`}
+                          className="text-xs text-red-700 dark:text-red-400 underline disabled:opacity-50"
                         >
                           Deactivate
                         </button>
@@ -271,15 +294,23 @@ function AdminPanelContent({
       {/* Deactivation confirmation modal */}
       {pendingDeactivation && (
         <div className="admin-modal-overlay">
-          <div className="admin-modal" role="dialog" aria-modal="true" aria-labelledby="deactivate-modal-title">
+          <div
+            className="admin-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="deactivate-modal-title"
+            aria-describedby="deactivate-modal-warning"
+          >
             <h2 id="deactivate-modal-title" className="admin-modal-title">
               Deactivate {pendingDeactivation.name}? This cannot be undone from this UI.
             </h2>
-            <p className="admin-modal-warning">
-              ⚠️ This will immediately deactivate the merchant and cannot be reversed from this interface.
+            <p id="deactivate-modal-warning" className="admin-modal-warning">
+              <span aria-hidden="true">⚠️ </span>
+              This will immediately deactivate the merchant and cannot be reversed from this interface.
             </p>
             <div className="admin-modal-actions">
               <button
+                type="button"
                 onClick={() => {
                   const address = pendingDeactivation.address;
                   setPendingDeactivation(null);
@@ -290,6 +321,7 @@ function AdminPanelContent({
                 Confirm
               </button>
               <button
+                type="button"
                 onClick={() => setPendingDeactivation(null)}
                 className="admin-modal-cancel"
               >
@@ -302,7 +334,12 @@ function AdminPanelContent({
 
       {/* Audit log tab */}
       {tab === "log" && (
-        <div className="space-y-2">
+        <div
+          id="admin-panel-log"
+          role="tabpanel"
+          aria-labelledby="admin-tab-log"
+          className="space-y-2"
+        >
           {log.length === 0 ? (
             <p className="text-sm text-[var(--color-text-muted)]">No actions recorded yet.</p>
           ) : (

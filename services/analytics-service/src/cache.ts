@@ -16,6 +16,8 @@ interface CacheEntry<T> {
 export class AnalyticsCache {
   private store = new Map<string, CacheEntry<unknown>>();
   private ttlMs: number;
+  private _hitCount = 0;
+  private _missCount = 0;
 
   /**
    * @param ttlSeconds Time-to-live for cached entries in seconds. `0` disables caching.
@@ -48,6 +50,7 @@ export class AnalyticsCache {
       this.store.delete(key);
       return undefined;
     }
+    this._hitCount++;
     return entry.value as T;
   }
 
@@ -65,6 +68,7 @@ export class AnalyticsCache {
   async getOrCompute<T>(key: string, loader: () => Promise<T>): Promise<T> {
     const cached = this.get<T>(key);
     if (cached !== undefined) return cached;
+    this._missCount++;
     const value = await loader();
     this.set(key, value);
     return value;
@@ -78,6 +82,21 @@ export class AnalyticsCache {
   /** Current number of cached entries (for diagnostics). */
   get size(): number {
     return this.store.size;
+  }
+
+  /** Number of successful cache lookups (for diagnostics). */
+  get hitCount(): number {
+    return this._hitCount;
+  }
+
+  /** Number of cache misses recorded by `getOrCompute` (for diagnostics). */
+  get missCount(): number {
+    return this._missCount;
+  }
+
+  /** Snapshot of cache metrics (for diagnostics / health endpoints). */
+  get stats(): { size: number; hitCount: number; missCount: number } {
+    return { size: this.store.size, hitCount: this._hitCount, missCount: this._missCount };
   }
 }
 
@@ -119,6 +138,46 @@ if (process.env.NODE_ENV === 'test') {
       expect(second).toBe('value');
       expect(loader).toHaveBeenCalledTimes(2);
       expect(cache.size).toBe(1);
+    });
+
+    it('counts hits and misses across lookups and expiry', async () => {
+      const cache = new AnalyticsCache(1);
+      const loader = jest.fn().mockResolvedValue('value');
+
+      expect(cache.hitCount).toBe(0);
+      expect(cache.missCount).toBe(0);
+
+      // First lookup misses and populates the cache.
+      await cache.getOrCompute('key', loader);
+      expect(cache.missCount).toBe(1);
+      expect(cache.hitCount).toBe(0);
+
+      // Second lookup hits.
+      await cache.getOrCompute('key', loader);
+      expect(cache.hitCount).toBe(1);
+      expect(cache.missCount).toBe(1);
+
+      // Direct get() on a missing key does not count as a miss.
+      expect(cache.get('missing')).toBeUndefined();
+      expect(cache.missCount).toBe(1);
+
+      // After expiry, the next lookup misses again.
+      jest.advanceTimersByTime(1100);
+      await cache.getOrCompute('key', loader);
+      expect(cache.hitCount).toBe(1);
+      expect(cache.missCount).toBe(2);
+      expect(cache.stats).toEqual({ size: 1, hitCount: 1, missCount: 2 });
+    });
+
+    it('counts misses when caching is disabled', async () => {
+      const cache = new AnalyticsCache(0);
+      const loader = jest.fn().mockResolvedValue('value');
+
+      await cache.getOrCompute('key', loader);
+      await cache.getOrCompute('key', loader);
+
+      expect(cache.hitCount).toBe(0);
+      expect(cache.missCount).toBe(2);
     });
   });
 }

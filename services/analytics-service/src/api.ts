@@ -323,6 +323,17 @@ export function createAnalyticsRouter(databaseUrl: string): express.Router {
    *     "cache": { "enabled": true, "ttl_seconds": 60 }
    *   }
    */
+  router.get("/health", (_req, res) => {
+    res.json({
+      status: "ok",
+      cache: {
+        hitCount: cache.hitCount,
+        missCount: cache.missCount,
+        size: cache.size,
+      },
+    });
+  });
+
   router.get("/analytics/tokens", async (req, res) => {
     try {
       const { startDate, endDate } = req.query;
