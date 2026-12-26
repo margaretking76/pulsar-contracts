@@ -107,16 +107,19 @@ export async function invoke(fn, args = []) {
   const account = await withTimeout(server().getAccount(keypair.publicKey()), "getAccount");
   const op = contract.call(fn, ...args);
 
-  let tx = new TransactionBuilder(account, { fee: "1000000", networkPassphrase: NETWORK_PASSPHRASE })
-    .addOperation(op)
-    .setTimeout(30)
-    .build();
+  let fee = BASE_FEE;
+  let lastError;
 
   const sim = await withTimeout(server().simulateTransaction(tx), "simulateTransaction");
   if (rpc.Api.isSimulationError(sim)) throw new ContractError(sim.error);
 
-  tx = rpc.assembleTransaction(tx, sim).build();
-  tx.sign(keypair);
+      let tx = new TransactionBuilder(account, {
+        fee: String(fee),
+        networkPassphrase: NETWORK_PASSPHRASE,
+      })
+        .addOperation(op)
+        .setTimeout(30)
+        .build();
 
   const sendResult = await withTimeout(server().sendTransaction(tx), "sendTransaction");
   if (sendResult.status === "ERROR") throw new ContractError(sendResult.errorResult?.result().toString());
@@ -131,7 +134,8 @@ export async function invoke(fn, args = []) {
   if (getResult.status === rpc.Api.GetTransactionStatus.FAILED) {
     throw new ContractError("Transaction failed");
   }
-  return getResult.returnValue;
+
+  throw lastError ?? new ContractError("Transaction failed");
 }
 
 /**

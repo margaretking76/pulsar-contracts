@@ -8,6 +8,7 @@ import { WalletReconnectPrompt } from "./WalletReconnectPrompt";
 import { fetchPayerHistory } from "../contract";
 import type { PaymentRecord, PaymentFilter } from "../contract";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { EmptyList } from "./EmptyState/EmptyList";
 
 const PAGE_SIZE = 20;
 const STATUSES = ["Any", "Completed", "PartiallyRefunded", "FullyRefunded"] as const;
@@ -233,7 +234,11 @@ function PayerDashboardContent() {
 
           {fetchError && <ErrorMessage message={fetchError} />}
 
-          <PaymentTable records={records} loading={loading} />
+          {!loading && !fetchError && records.length === 0 ? (
+            <EmptyList resourceName="payments" />
+          ) : (
+            <PaymentTable records={records} loading={loading} />
+          )}
 
           <div style={{ display: "flex", gap: 12, marginTop: 16, alignItems: "center" }}>
             <button
