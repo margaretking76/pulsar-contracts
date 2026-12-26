@@ -4782,6 +4782,60 @@ fn test_payer_spend_limit_enforced() {
         &MerchantCategory::Retail,
         &None,
     );
+    mint(&env, &token, &payer, 5000);
+
+    let order = make_order(&env, &merchant, &payer, &token);
+    let (_pk, sig) = sign_order(&env, &order);
+    client.process_payment_with_signature(&payer, &order, &sig, &zero_key(&env));
+
+    client.initiate_refund(
+        &payer,
+        &bytes(&env, "REFUND_MULTI"),
+        &bytes(&env, "ORDER_001"),
+        &500,
+        &str(&env, "disputed"),
+    );
+    client.reject_refund(&merchant, &bytes(&env, "REFUND_MULTI"), &None);
+    client.dispute_refund(&payer, &bytes(&env, "REFUND_MULTI"), &str(&env, "escalating"));
+    assert_eq!(
+        client.get_refund_status(&bytes(&env, "REFUND_MULTI")),
+        RefundStatus::Disputed
+    );
+
+    // A single admin below the threshold of 2 must be rejected.
+    let single_admin = admins(&env, &admin1);
+    let result = client.try_resolve_dispute(&single_admin, &bytes(&env, "REFUND_MULTI"), &true);
+    assert_eq!(result, Err(Ok(PaymentError::Unauthorized)));
+    assert_eq!(
+        client.get_refund_status(&bytes(&env, "REFUND_MULTI")),
+        RefundStatus::Disputed
+    );
+
+    // Meeting the threshold of 2 admins must succeed.
+    client.resolve_dispute(&admin_list, &bytes(&env, "REFUND_MULTI"), &true);
+    assert_eq!(
+        client.get_refund_status(&bytes(&env, "REFUND_MULTI")),
+        RefundStatus::Completed
+    );
+}
+
+#[test]
+fn test_payer_spend_limit() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    let merchant = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let token = create_token(&env, &admin);
+
+    client.set_admin(&admins(&env, &admin), &1);
+    client.register_merchant(
+        &merchant,
+        &str(&env, "Store"),
+        &str(&env, "desc"),
+        &str(&env, "c@c.com"),
+        &MerchantCategory::Retail,
+        &None,
+    );
     mint(&env, &token, &payer, 10_000);
 
     // Daily limit of 1500: a 1000 payment succeeds, a second 1000 payment exceeds it.

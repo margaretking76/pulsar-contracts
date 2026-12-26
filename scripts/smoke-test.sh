@@ -107,10 +107,61 @@ do_verify_payment_status() {
   fi
 }
 
-run_step "1/5 set_admin" do_set_admin
-run_step "2/5 register_merchant" do_register_merchant
-run_step "3/5 process_payment" do_process_payment
-run_step "4/5 get_payment" do_get_payment
-run_step "5/5 verify_payment_status" do_verify_payment_status
+# Upgrade-path test: verifies the contract can be upgraded in place
+# (upload new WASM + upgrade) and that existing state is preserved.
+# Requires CONTRACT_WASM to point at the WASM to upgrade to.
+do_upgrade_contract() {
+  if [ -z "${CONTRACT_WASM:-}" ]; then
+    echo "⚠️  CONTRACT_WASM not set; skipping upgrade-path test"
+    return 0
+  fi
+  if [ ! -f "$CONTRACT_WASM" ]; then
+    echo "❌ upgrade: WASM file not found at $CONTRACT_WASM" >&2
+    return 1
+  fi
+
+  local wasm_hash
+  wasm_hash=$(stellar contract upload \
+    --wasm "$CONTRACT_WASM" \
+    --source-account "$ADMIN_SECRET" \
+    --network "$NETWORK")
+  echo "uploaded wasm hash: $wasm_hash"
+  if [ -z "$wasm_hash" ]; then
+    echo "❌ upgrade: upload returned empty wasm hash" >&2
+    return 1
+  fi
+
+  # Upgrade the existing contract instance in place, preserving its state.
+  stellar contract invoke \
+    --id "$CONTRACT_ID" \
+    --source-account "$ADMIN_SECRET" \
+    --network "$NETWORK" \
+    -- upgrade \
+    --new_wasm_hash "$wasm_hash"
+
+  # Verify state written before the upgrade is still readable afterwards.
+  local result
+  result=$(invoke get_payment --payment_id "$PAYMENT_ID")
+  echo "post-upgrade get_payment result: $result"
+  if [ -z "$result" ]; then
+    echo "❌ upgrade: get_payment returned empty result after upgrade" >&2
+    return 1
+  fi
+  if ! echo "$result" | grep -q "$PAYMENT_ID"; then
+    echo "❌ upgrade: payment id $PAYMENT_ID lost after upgrade" >&2
+    return 1
+  fi
+  if ! echo "$result" | grep -q "$PAYMENT_AMOUNT"; then
+    echo "❌ upgrade: amount $PAYMENT_AMOUNT lost after upgrade" >&2
+    return 1
+  fi
+}
+
+run_step "1/6 set_admin" do_set_admin
+run_step "2/6 register_merchant" do_register_merchant
+run_step "3/6 process_payment" do_process_payment
+run_step "4/6 get_payment" do_get_payment
+run_step "5/6 verify_payment_status" do_verify_payment_status
+run_step "6/6 upgrade_contract" do_upgrade_contract
 
 echo "✅ Smoke test passed"

@@ -332,6 +332,11 @@ stellar contract invoke \
   --admin <ADMIN_ADDRESS>
 ```
 
+> **Reliability expectations:** Self-hosted deployments are operated by you and
+> carry no uptime commitment from the Pulsar project. For any hosted/managed
+> offering, see the [Service Level Agreement](docs/SLA.md) for uptime,
+> maintenance windows, incident response times, and data retention.
+
 ---
 
 ## Environment Seeding

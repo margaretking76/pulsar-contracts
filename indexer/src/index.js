@@ -347,14 +347,27 @@ async function poll() {
       }
       const done = trackOperation();
       try {
-        await saveEvent({
+        const eventType = event.topic[0]?.toString() ?? 'unknown';
+        if (!WATCHED_EVENT_TYPES.has(eventType)) {
+          continue;
+        }
+
+        const normalized = {
           ledger: event.ledger,
           txHash: event.txHash,
           contractId: event.contractId,
           type,
           topic: event.topic.map(t => t.toString()),
           value: event.value,
-        });
+        };
+
+        await saveEvent(normalized);
+
+        if (eventType === 'payment_archived') {
+          await handlePaymentArchived(normalized);
+        } else if (eventType === 'token_allowlist_updated') {
+          await handleTokenAllowlistUpdated(normalized);
+        }
       } finally {
         done();
       }

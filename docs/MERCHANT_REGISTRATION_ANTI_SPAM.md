@@ -24,22 +24,38 @@ approach for production deployments.
 
 ### Enabling whitelist mode
 
+All admin-gated operations — including `set_whitelist_mode`,
+`approve_merchant_registration`, and dispute resolution (`resolve_dispute`) —
+are authorised via `require_multi_admin`, which enforces the governance
+multisig threshold. A single admin key alone cannot perform these actions; the
+`admins` argument must contain at least the required number of distinct admin
+signers.
+
 ```bash
-# Enable whitelist mode (admin multi-sig required)
+# Enable whitelist mode (multi-admin threshold required)
 soroban contract invoke \
   --id <CONTRACT_ID> \
   --source <ADMIN_KEY> \
   -- set_whitelist_mode \
-  --admins '["<ADMIN_ADDRESS>"]' \
+  --admins '["<ADMIN_ADDRESS_1>", "<ADMIN_ADDRESS_2>"]' \
   --enabled true
 
-# Pre-approve a merchant
+# Pre-approve a merchant (multi-admin threshold required)
 soroban contract invoke \
   --id <CONTRACT_ID> \
   --source <ADMIN_KEY> \
   -- approve_merchant_registration \
-  --admins '["<ADMIN_ADDRESS>"]' \
+  --admins '["<ADMIN_ADDRESS_1>", "<ADMIN_ADDRESS_2>"]' \
   --merchant_address <MERCHANT_ADDRESS>
+
+# Resolve a dispute (multi-admin threshold required)
+soroban contract invoke \
+  --id <CONTRACT_ID> \
+  --source <ADMIN_KEY> \
+  -- resolve_dispute \
+  --admins '["<ADMIN_ADDRESS_1>", "<ADMIN_ADDRESS_2>"]' \
+  --dispute_id <DISPUTE_ID> \
+  --resolution <RESOLUTION>
 ```
 
 ### Disabling whitelist mode (open registration)
@@ -74,7 +90,7 @@ addresses that are currently active.
 
 | Approach | Pros | Cons |
 |---|---|---|
-| Admin whitelist (implemented) | Zero on-chain cost for admins; full control over who registers | Requires admin action per merchant; centralised trust in admins |
+| Admin whitelist (implemented) | Zero on-chain cost for admins; full control over who registers | Requires admin action per merchant; trust in the admin multisig (threshold enforced via `require_multi_admin`) |
 | Minimum XLM deposit | Trustless; economic deterrent | Requires deposit/refund logic; complexity; XLM price volatility |
 
 The whitelist approach was chosen for its simplicity, auditability, and zero

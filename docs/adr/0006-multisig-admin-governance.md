@@ -31,6 +31,14 @@ We implement an **N-of-M threshold multi-signature admin model**:
   (`require_auth`). If the count meets or exceeds the stored threshold, the call
   proceeds; otherwise `Unauthorized` is returned.
 
+### Dispute resolution
+
+`resolve_dispute` is gated by `require_multi_admin`, not the single-admin
+`require_admin` check. Resolving a dispute therefore requires the configured
+multisig threshold of admin signatures, closing the single-admin bypass in
+which one compromised admin key could unilaterally resolve every dispute.
+=======
+
 ### Storage
 
 `AdminConfig { admins: Vec<Address>, threshold: u32 }` is stored in instance
@@ -90,6 +98,9 @@ governance.
 - The `upgrade` function still uses single-admin auth (`require_admin`) because
   a compromised upgrade path is a separate concern from day-to-day admin ops.
   Operators should use a hardware security module (HSM) for the upgrade key.
+- Dispute resolution (`resolve_dispute`) is no longer a single-admin operation:
+  it requires the full multisig threshold, so dispute resolution latency now
+  depends on assembling a quorum of admin signers.
 
 ---
 

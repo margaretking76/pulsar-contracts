@@ -44,6 +44,28 @@ The following source files are in scope:
 - **Integer arithmetic** — overflow/underflow in amount calculations
 - **Access control** — admin, merchant, and payer permission boundaries
 - **Replay protection** — duplicate order ID and refund ID prevention
+- **Token allowlist events** — on-chain visibility of allowlist mutations (see below)
+
+### Token Allowlist Events (SC-072)
+
+The token allowlist is mutated by `add_allowed_token`, `remove_allowed_token`, and
+`set_token_allowlist_mode`. Each of these privileged functions emits a
+`token_allowlist_updated` contract event so that the indexer, monitoring, and audit
+systems can observe allowlist changes on-chain.
+
+| Action | Emitted by | Payload |
+|---|---|---|
+| `add` | `add_allowed_token` | `action = add`, `token` = address of the newly allowed token |
+| `remove` | `remove_allowed_token` | `action = remove`, `token` = address of the removed token |
+| `mode_change` | `set_token_allowlist_mode` | `action = mode_change`, `mode` = new allowlist mode value |
+
+The event is part of the indexer's watched event set. Auditors should verify that:
+
+- Every allowlist mutation path emits exactly one event, after the state change is committed.
+- The event payload accurately reflects the persisted allowlist state (token address or mode value).
+- No allowlist mutation can occur without a corresponding event (no silent state changes).
+- Event emission does not leak sensitive data and cannot be triggered by unauthorised callers.
+=======
 
 ---
 
