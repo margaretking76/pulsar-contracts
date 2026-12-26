@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 require('dotenv').config();
+require('./logger').installLogger('indexer');
 const { SorobanRpc, Networks } = require('@stellar/stellar-sdk');
 const { Pool } = require('pg');
 const express = require('express');
 const crypto = require('crypto');
+const { createPollErrorTracker, parseThreshold } = require('./pollErrors');
 
 const REQUEST_ID_HEADER = 'X-Request-ID';
 
@@ -26,7 +28,11 @@ const {
   DATABASE_URL,
   PORT = 3001,
   START_LEDGER,
+  EVENTS_RETENTION_DAYS = 90,
 } = process.env;
+
+// BE-062: escalate after N back-to-back poll failures.
+const pollErrors = createPollErrorTracker(parseThreshold(MAX_CONSECUTIVE_POLL_ERRORS));
 
 const db = new Pool({ connectionString: DATABASE_URL });
 const app = express();
@@ -60,7 +66,7 @@ function trackOperation() {
   };
 }
 
-async function gracefulShutdown(signal) {
+async function gracefulShutdown(signal, exitCode = 0) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`Received ${signal}, starting graceful shutdown (timeout ${SHUTDOWN_TIMEOUT_MS}ms)`);
@@ -92,7 +98,11 @@ async function gracefulShutdown(signal) {
   }
 
   console.log('Graceful shutdown complete');
-  process.exit(0);
+  process.exit(exitCode);
+}
+
+function gracefulShutdownWithCode(code) {
+  return gracefulShutdown('POLL_FAILURE', code);
 }
 
 process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
@@ -141,13 +151,31 @@ app.listen(PORT, () => console.log(`API listening on port ${PORT}`));
 
 // ── Indexer ───────────────────────────────────────────────────────────────────
 
-// Event types the indexer watches and persists. Contract events whose first
-// topic is not in this set are ignored so downstream consumers only see
-// events they understand.
-const WATCHED_EVENT_TYPES = new Set([
+// Event types the indexer persists and exposes via the REST API. Events whose
+// topic[0] is not listed here are ignored during polling.
+const WATCHED_EVENTS = [
+  'subscription_created',
   'payment_archived',
-  'token_allowlist_updated',
-]);
+];
+
+// Normalize a raw topic[0] value (string, Buffer, or ScVal-like object) into a
+// canonical event type name.
+function extractEventType(topic0) {
+  if (topic0 == null) return 'unknown';
+  let raw;
+  if (typeof topic0 === 'string') {
+    raw = topic0;
+  } else if (typeof topic0.toString === 'function') {
+    raw = topic0.toString();
+  } else {
+    raw = String(topic0);
+  }
+  return raw.trim().toLowerCase() || 'unknown';
+}
+
+function isWatchedEvent(type) {
+  return WATCHED_EVENTS.includes(type);
+}
 
 async function getLastIndexedLedger() {
   const { rows } = await db.query('SELECT MAX(ledger) AS last FROM events');
@@ -255,70 +283,51 @@ async function handlePaymentArchived(event) {
   );
 }
 
-// Extract the allowlist action (add/remove/mode_change) and the affected token
-// address or mode value from a token_allowlist_updated event. The payload may
-// be a plain object, a JSON string, or an array of ScVal-like entries.
-function extractAllowlistUpdate(value) {
-  const result = { action: null, token: null, mode: null };
+/**
+ * Cleanup job: delete events older than EVENTS_RETENTION_DAYS.
+ * Runs periodically to prevent the events table from growing indefinitely.
+ */
+async function cleanupOldEvents() {
+  if (shuttingDown) return;
 
-  const visit = (node) => {
-    if (node == null) return;
-    if (typeof node === 'string') {
-      try {
-        const parsed = JSON.parse(node);
-        if (parsed && typeof parsed === 'object') {
-          visit(parsed);
-          return;
-        }
-      } catch (_) {
-        // not JSON; ignore raw strings
-      }
-      return;
-    }
-    if (Array.isArray(node)) {
-      for (const item of node) visit(item);
-      return;
-    }
-    if (typeof node === 'object') {
-      if (result.action == null) {
-        const action = node.action ?? node.Action;
-        if (action != null) result.action = String(action);
-      }
-      if (result.token == null) {
-        const token = node.token ?? node.Token ?? node.token_address ?? node.tokenAddress;
-        if (token != null) result.token = String(token);
-      }
-      if (result.mode == null) {
-        const mode = node.mode ?? node.Mode ?? node.allowlist_mode ?? node.allowlistMode;
-        if (mode != null) result.mode = String(mode);
-      }
-      for (const key of Object.keys(node)) {
-        visit(node[key]);
-      }
-    }
-  };
+  const retentionDays = Number(EVENTS_RETENTION_DAYS) || 90;
+  const cleanupRequestId = crypto.randomUUID();
 
-  visit(value);
-  return result;
+  try {
+    logWithRequestId(cleanupRequestId, `Running cleanup job: deleting events older than ${retentionDays} days`);
+
+    const result = await db.query(
+      `DELETE FROM events WHERE created_at < NOW() - INTERVAL '1 day' * $1`,
+      [retentionDays]
+    );
+
+    logWithRequestId(cleanupRequestId, `Cleanup job complete: deleted ${result.rowCount} event rows`);
+  } catch (err) {
+    logErrorWithRequestId(cleanupRequestId, 'Cleanup job error:', err.message);
+  }
 }
 
-async function handleTokenAllowlistUpdated(event) {
-  const { action, token, mode } = extractAllowlistUpdate(event.value);
-  if (action == null) {
-    console.warn('token_allowlist_updated event missing action', event.txHash);
-    return;
-  }
-  logWithRequestId(
-    event.txHash ?? 'unknown',
-    `token_allowlist_updated action=${action} token=${token ?? '-'} mode=${mode ?? '-'}`
-  );
+/**
+ * Schedule periodic cleanup of old events.
+ * Runs once per day at a fixed time (2 AM UTC approximation).
+ */
+function scheduleCleanupJob() {
+  const CLEANUP_INTERVAL_MS = 24 * 60 * 60 * 1000; // Once per day
+  setInterval(() => {
+    cleanupOldEvents().catch(err => console.error('Scheduled cleanup error:', err.message));
+  }, CLEANUP_INTERVAL_MS);
+
+  // Run once at startup after a short delay
+  setTimeout(() => {
+    cleanupOldEvents().catch(err => console.error('Initial cleanup error:', err.message));
+  }, 5000);
 }
 
 async function poll() {
   if (shuttingDown) return;
 
   const rpc = new SorobanRpc.Server(HORIZON_URL);
-  const startLedger = (await getLastIndexedLedger()) + 1;
+  const startLedger = await resolveStartLedger();
 
   const pollRequestId = crypto.randomUUID();
   logWithRequestId(pollRequestId, `Polling events from ledger ${startLedger} for contract ${CONTRACT_ID}`);
@@ -332,6 +341,10 @@ async function poll() {
 
     for (const event of response.events) {
       if (shuttingDown) break;
+      const type = extractEventType(event.topic?.[0]);
+      if (!isWatchedEvent(type)) {
+        continue;
+      }
       const done = trackOperation();
       try {
         const eventType = event.topic[0]?.toString() ?? 'unknown';
@@ -343,7 +356,7 @@ async function poll() {
           ledger: event.ledger,
           txHash: event.txHash,
           contractId: event.contractId,
-          type: eventType,
+          type,
           topic: event.topic.map(t => t.toString()),
           value: event.value,
         };
@@ -363,10 +376,20 @@ async function poll() {
     if (response.events.length) {
       logWithRequestId(pollRequestId, `Indexed ${response.events.length} events`);
     }
-
-    consecutiveErrors = 0;
   } catch (err) {
     logErrorWithRequestId(pollRequestId, 'Poll error:', err.message);
+    if (pollErrors.recordError()) {
+      console.error(
+        `[CRITICAL] Indexer poll failed ${pollErrors.count} consecutive times ` +
+          `(threshold ${pollErrors.threshold}). Last error: ${err.message}`
+      );
+      if (EXIT_ON_POLL_FAILURE !== 'false') {
+        console.error('[CRITICAL] Exiting so the orchestrator can restart the indexer.');
+        await gracefulShutdownWithCode(1);
+        return;
+      }
+      pollErrors.recordSuccess();
+    }
   }
 
   if (shuttingDown) return;
@@ -375,4 +398,7 @@ async function poll() {
 
 ensurePaymentsTable()
   .catch(err => console.error('Failed to ensure payments table:', err.message))
-  .finally(() => poll());
+  .finally(() => {
+    scheduleCleanupJob();
+    poll();
+  });

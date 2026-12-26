@@ -3,6 +3,8 @@ import https from "https";
 import http from "http";
 import { URL } from "url";
 import * as dlq from "./dlq";
+import { SIGNATURE_HEADER, signPayload } from "./signature";
+import { getWebhookSecret } from "./store";
 
 export interface WebhookPayload {
   event: string;
@@ -52,6 +54,29 @@ export function filterEventData(
 
 const MAX_ATTEMPTS = 5;
 const BASE_DELAY_MS = 1_000;
+
+/**
+ * Default maximum number of webhook deliveries that may be in flight at once.
+ * Overridable via the `MAX_CONCURRENT_DELIVERIES` environment variable.
+ */
+export const DEFAULT_MAX_CONCURRENT_DELIVERIES = 10;
+
+/**
+ * Resolve the configured concurrency cap from `MAX_CONCURRENT_DELIVERIES`.
+ * Falls back to {@link DEFAULT_MAX_CONCURRENT_DELIVERIES} when unset or
+ * invalid (non-numeric, zero, or negative).
+ */
+export function getMaxConcurrentDeliveries(): number {
+  const raw = process.env.MAX_CONCURRENT_DELIVERIES;
+  if (raw === undefined || raw.trim() === "") {
+    return DEFAULT_MAX_CONCURRENT_DELIVERIES;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    return DEFAULT_MAX_CONCURRENT_DELIVERIES;
+  }
+  return Math.floor(parsed);
+}
 
 /**
  * Validate that a webhook target URL uses a secure scheme.
@@ -104,8 +129,12 @@ export function assertSecureUrl(url: string): void {
  *   GET  /admin/dlq           — list all failed deliveries
  *   GET  /admin/dlq/:id       — inspect a single entry
  *   POST /admin/dlq/:id/replay — replay a single entry
+ *
+ * Every request is signed with the merchant's secret. If no secret is
+ * available the delivery ends up in the DLQ; it is never sent unsigned.
  */
 export async function deliver(
+  merchantAddress: string,
   url: string,
   payload: WebhookPayload,
   requestId?: string,
@@ -113,20 +142,27 @@ export async function deliver(
   // Reject insecure targets before any delivery attempt is made.
   assertSecureUrl(url);
 
-  const body = JSON.stringify(payload);
+  const safePayload: WebhookPayload = {
+    ...payload,
+    data: filterEventData(payload.event, payload.data),
+  };
+  const body = JSON.stringify(safePayload);
   const firstAttemptAt = new Date().toISOString();
   let lastError = "unknown error";
 
   for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
     try {
-      await post(url, body, requestId);
-      return; // success — nothing to DLQ
+      const result = await signAndPost(merchantAddress, url, body, requestId);
+      if (result.statusCode >= 200 && result.statusCode < 300) {
+        return; // success — nothing to DLQ
+      }
+      throw new Error(`HTTP ${result.statusCode}`);
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
 
       if (attempt === MAX_ATTEMPTS) {
         // All attempts exhausted — move to DLQ (with the filtered payload).
-        dlq.enqueue(url, safePayload, attempt, lastError, firstAttemptAt);
+        await dlq.enqueue(merchantAddress, url, safePayload, attempt, lastError, firstAttemptAt);
         return;
       }
 
@@ -139,9 +175,86 @@ export async function deliver(
   }
 }
 
+export interface DeliveryTarget {
+  url: string;
+  requestId?: string;
+}
+
+/**
+ * Deliver `payload` to every target concurrently, capping the number of
+ * in-flight deliveries at `maxConcurrency` (defaults to the value of
+ * `MAX_CONCURRENT_DELIVERIES`, or 10).
+ *
+ * Uses `Promise.allSettled` so that a failure for one merchant never prevents
+ * delivery to the others.  The returned promise resolves once every delivery
+ * has settled; it never rejects.
+ */
+export async function deliverToAll(
+  targets: readonly DeliveryTarget[],
+  payload: WebhookPayload,
+  maxConcurrency: number = getMaxConcurrentDeliveries(),
+): Promise<PromiseSettledResult<void>[]> {
+  const cap = Math.max(1, Math.floor(maxConcurrency));
+  const results: PromiseSettledResult<void>[] = new Array(targets.length);
+  let nextIndex = 0;
+
+  const worker = async (): Promise<void> => {
+    while (true) {
+      const index = nextIndex++;
+      if (index >= targets.length) return;
+      const target = targets[index];
+      try {
+        await deliver(target.url, payload, target.requestId);
+        results[index] = { status: "fulfilled", value: undefined };
+      } catch (reason) {
+        results[index] = { status: "rejected", reason };
+      }
+    }
+  };
+
+  const workerCount = Math.min(cap, targets.length);
+  await Promise.allSettled(
+    Array.from({ length: workerCount }, () => worker()),
+  );
+  return results;
+}
+
 // ── Internal helpers ──────────────────────────────────────────────────────────
 
-function post(url: string, body: string, requestId?: string): Promise<void> {
+export interface PostResult {
+  statusCode: number;
+  body: string;
+}
+
+/**
+ * Sign and send a single payload without retries, resolving with the target's
+ * response whatever its status. Used by the webhook test endpoint.
+ */
+export function deliverOnce(
+  merchantAddress: string,
+  url: string,
+  payload: object,
+  requestId?: string,
+): Promise<PostResult> {
+  return signAndPost(merchantAddress, url, JSON.stringify(payload), requestId);
+}
+
+async function signAndPost(
+  merchantAddress: string,
+  url: string,
+  body: string,
+  requestId?: string,
+): Promise<PostResult> {
+  const secret = await getWebhookSecret(merchantAddress);
+  return post(url, body, signPayload(secret, body), requestId);
+}
+
+function post(
+  url: string,
+  body: string,
+  signature: string,
+  requestId?: string,
+): Promise<PostResult> {
   return new Promise((resolve, reject) => {
     // Guard again so no plain-HTTP request can ever be issued.
     try {
@@ -156,6 +269,7 @@ function post(url: string, body: string, requestId?: string): Promise<void> {
       "Content-Type": "application/json",
       "Content-Length": Buffer.byteLength(body),
       "User-Agent": "pulsar-webhook/0.1",
+      [SIGNATURE_HEADER]: signature,
     };
     if (requestId) {
       headers["X-Request-ID"] = requestId;
@@ -172,10 +286,12 @@ function post(url: string, body: string, requestId?: string): Promise<void> {
         const chunks: Buffer[] = [];
         res.on("data", (chunk: Buffer) => chunks.push(chunk));
         res.on("end", () => {
-          resolve({
-            statusCode: res.statusCode ?? 0,
-            body: Buffer.concat(chunks).toString("utf8"),
-          });
+          const statusCode = res.statusCode ?? 0;
+          if (statusCode < 200 || statusCode >= 300) {
+            reject(new Error(`HTTP ${statusCode}`));
+            return;
+          }
+          resolve();
         });
         res.on("error", reject);
       },

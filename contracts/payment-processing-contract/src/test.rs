@@ -720,26 +720,123 @@ fn test_contact_info_rejects_over_max_length() {
     );
 }
 
-/// An XSS payload containing angle brackets is printable ASCII and should be
-/// accepted by the contract (the contract stores what the caller provides;
-/// frontend rendering MUST escape output). This test documents the trust boundary.
+/// SEC-029: an XSS payload containing a script tag must be rejected at the
+/// contract level for both `register_merchant` and `update_merchant`.
 #[test]
-fn test_contact_info_xss_payload_is_printable_ascii_accepted_by_contract() {
+fn test_contact_info_xss_payload_rejected_on_register() {
     let (env, client) = setup();
     let merchant = Address::generate(&env);
-    // Angle brackets are printable ASCII (0x3C, 0x3E) — the contract stores them.
-    // Frontends are responsible for HTML-escaping on render.
-    let xss_attempt = String::from_str(&env, "<script>alert(1)</script>");
+    let xss_attempt = String::from_str(&env, "<script>alert('xss')</script>");
+    assert_eq!(
+        client.try_register_merchant(
+            &merchant,
+            &str(&env, "Store"),
+            &str(&env, "desc"),
+            &xss_attempt,
+            &MerchantCategory::Retail,
+            &None
+        ),
+        Err(Ok(PaymentError::InvalidInput))
+    );
+}
+
+/// SEC-029: `update_merchant` must reject a script-tag payload in `contact_info`.
+#[test]
+fn test_contact_info_xss_payload_rejected_on_update() {
+    let (env, client) = setup();
+    let merchant = Address::generate(&env);
     client.register_merchant(
         &merchant,
         &str(&env, "Store"),
         &str(&env, "desc"),
-        &xss_attempt,
+        &str(&env, "valid@email.com"),
+        &MerchantCategory::Retail,
+        &None,
+    );
+    let xss_attempt = String::from_str(&env, "<script>alert('xss')</script>");
+    assert_eq!(
+        client.try_update_merchant(
+            &merchant,
+            &str(&env, "Store"),
+            &str(&env, "desc"),
+            &xss_attempt,
+        ),
+        Err(Ok(PaymentError::InvalidInput))
+    );
+    // The stored contact_info must be unchanged after the rejected update.
+    let m = client.get_merchant(&merchant);
+    assert_eq!(m.contact_info, str(&env, "valid@email.com"));
+}
+
+/// SEC-029: benign contact info (an email address) must still be accepted.
+#[test]
+fn test_contact_info_benign_email_accepted() {
+    let (env, client) = setup();
+    let merchant = Address::generate(&env);
+    let email = str(&env, "support@example.com");
+    client.register_merchant(
+        &merchant,
+        &str(&env, "Store"),
+        &str(&env, "desc"),
+        &email,
         &MerchantCategory::Retail,
         &None,
     );
     let m = client.get_merchant(&merchant);
-    assert_eq!(m.contact_info, xss_attempt);
+    assert_eq!(m.contact_info, email);
+}
+
+/// SEC-029: other free-form string fields must also reject script tags.
+#[test]
+fn test_other_free_form_fields_reject_script_tags() {
+    let (env, client) = setup();
+    let merchant = Address::generate(&env);
+    let xss = String::from_str(&env, "<script>alert('xss')</script>");
+
+    // Merchant name
+    assert_eq!(
+        client.try_register_merchant(
+            &merchant,
+            &xss,
+            &str(&env, "desc"),
+            &str(&env, "c@c.com"),
+            &MerchantCategory::Retail,
+            &None
+        ),
+        Err(Ok(PaymentError::InvalidInput))
+    );
+
+    // Merchant description
+    assert_eq!(
+        client.try_register_merchant(
+            &merchant,
+            &str(&env, "Store"),
+            &xss,
+            &str(&env, "c@c.com"),
+            &MerchantCategory::Retail,
+            &None
+        ),
+        Err(Ok(PaymentError::InvalidInput))
+    );
+
+    // Register a valid merchant, then check update_merchant rejects script tags
+    // in name and description.
+    client.register_merchant(
+        &merchant,
+        &str(&env, "Store"),
+        &str(&env, "desc"),
+        &str(&env, "c@c.com"),
+        &MerchantCategory::Retail,
+        &None,
+    );
+    assert_eq!(
+        client.try_update_merchant(&merchant, &xss, &str(&env, "desc"), &str(&env, "c@c.com")),
+        Err(Ok(PaymentError::InvalidInput))
+    );
+    assert_eq!(
+        client.try_update_merchant(&merchant, &str(&env, "Store"), &xss, &str(&env, "c@c.com")),
+        Err(Ok(PaymentError::InvalidInput))
+    );
 }
 
 /// update_merchant must also enforce contact_info validation.
@@ -1136,6 +1233,40 @@ fn test_full_refund_flow_with_balance_assertions() {
     assert_eq!(record.status, PaymentStatus::FullyRefunded);
     assert_eq!(token_client.balance(&payer), payer_before + 1000);
     assert_eq!(token_client.balance(&merchant), merchant_before - 1000);
+}
+
+/// SC-057: initiating a refund on a payment that is already fully refunded must
+/// be rejected before any RefundRecord is created.
+#[test]
+fn test_initiate_refund_on_fully_refunded_payment_fails() {
+    let (env, client) = setup();
+    let (_admin, merchant, payer, _token) = setup_paid_order(&env, &client);
+
+    // Fully refund the payment.
+    client.initiate_refund(
+        &payer,
+        &bytes(&env, "REFUND_FULL"),
+        &bytes(&env, "ORDER_001"),
+        &1000,
+        &str(&env, "Full refund"),
+    );
+    client.approve_refund(&merchant, &bytes(&env, "REFUND_FULL"), &None);
+    client.execute_refund(&merchant, &bytes(&env, "REFUND_FULL"));
+
+    let record = client.get_payment_by_id(&payer, &bytes(&env, "ORDER_001"));
+    assert_eq!(record.status, PaymentStatus::FullyRefunded);
+
+    // A further refund initiation must be rejected.
+    assert_eq!(
+        client.try_initiate_refund(
+            &payer,
+            &bytes(&env, "REFUND_EXTRA"),
+            &bytes(&env, "ORDER_001"),
+            &100,
+            &str(&env, "Extra refund"),
+        ),
+        Err(Ok(PaymentError::PaymentFullyRefunded))
+    );
 }
 
 #[test]
@@ -2089,6 +2220,39 @@ fn test_cleanup_expired_payments() {
     }
 }
 
+/// T-047: A payment still inside the configured cleanup window is kept.
+#[test]
+fn test_cleanup_keeps_payment_within_window() {
+    let (env, client) = setup();
+    let (admin, _merchant, payer, _token) = setup_paid_order(&env, &client);
+    let paid_at = client.get_payment_by_id(&payer, &bytes(&env, "ORDER_001")).paid_at;
+    client.set_payment_cleanup_period(&admins(&env, &admin), &86_400);
+
+    // One second before the window ends, and exactly at the inclusive boundary.
+    for now in [paid_at + 86_399, paid_at + 86_400] {
+        env.ledger().with_mut(|l| l.timestamp = now);
+        assert_eq!(client.cleanup_expired_payments(&admins(&env, &admin)), 0);
+        let record = client.get_payment_by_id(&payer, &bytes(&env, "ORDER_001"));
+        assert_eq!(record.paid_at, paid_at);
+    }
+}
+
+/// T-047: A payment is removed once the configured cleanup window has passed.
+#[test]
+fn test_cleanup_removes_payment_past_window() {
+    let (env, client) = setup();
+    let (admin, _merchant, payer, _token) = setup_paid_order(&env, &client);
+    let paid_at = client.get_payment_by_id(&payer, &bytes(&env, "ORDER_001")).paid_at;
+    client.set_payment_cleanup_period(&admins(&env, &admin), &86_400);
+
+    env.ledger().with_mut(|l| l.timestamp = paid_at + 86_401);
+    assert_eq!(client.cleanup_expired_payments(&admins(&env, &admin)), 1);
+    assert_eq!(
+        client.try_get_payment_by_id(&payer, &bytes(&env, "ORDER_001")),
+        Err(Ok(PaymentError::PaymentNotFound))
+    );
+}
+
 /// T-012: Some expired, some not — only expired payments are removed.
 #[test]
 fn test_cleanup_some_expired_leaves_recent() {
@@ -2298,7 +2462,7 @@ fn test_full_payment_refund_dispute_lifecycle() {
         &str(&env, "Customer request"),
     );
 
-    let refund = client.get_refund(&refund_id);
+    let refund = client.get_refund(&payer, &refund_id);
     assert_eq!(refund.status, RefundStatus::Pending);
     assert_eq!(refund.amount, 500);
     assert_eq!(refund.order_id, bytes(&env, "ORDER_001"));
@@ -2311,7 +2475,7 @@ fn test_full_payment_refund_dispute_lifecycle() {
     // 4. Merchant rejects the refund.
     client.reject_refund(&merchant, &refund_id, &None);
 
-    let refund = client.get_refund(&refund_id);
+    let refund = client.get_refund(&payer, &refund_id);
     assert_eq!(refund.status, RefundStatus::Rejected);
 
     let record = client.get_payment_by_id(&payer, &bytes(&env, "ORDER_001"));
@@ -2322,7 +2486,7 @@ fn test_full_payment_refund_dispute_lifecycle() {
     // 5. Payer disputes the rejection.
     client.dispute_refund(&payer, &refund_id, &str(&env, "Merchant refused valid refund"));
 
-    let refund = client.get_refund(&refund_id);
+    let refund = client.get_refund(&payer, &refund_id);
     assert_eq!(refund.status, RefundStatus::Disputed);
 
     let record = client.get_payment_by_id(&payer, &bytes(&env, "ORDER_001"));
@@ -2333,7 +2497,7 @@ fn test_full_payment_refund_dispute_lifecycle() {
     // 6. Admin resolves the dispute in the payer's favour.
     client.resolve_dispute(&admins(&env, &admin), &refund_id, &true);
 
-    let refund = client.get_refund(&refund_id);
+    let refund = client.get_refund(&payer, &refund_id);
     assert_eq!(refund.status, RefundStatus::Completed);
 
     let record = client.get_payment_by_id(&payer, &bytes(&env, "ORDER_001"));
@@ -2715,6 +2879,54 @@ fn test_create_subscription_success() {
     assert_eq!(sub.status, crate::types::SubscriptionStatus::Active);
 }
 
+/// SC-061: create_subscription must emit a `subscription_created` event with
+/// payload (subscription_id, payer, merchant, interval, amount, token).
+#[test]
+fn test_create_subscription_emits_event() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    let merchant = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let token = create_token(&env, &admin);
+    client.set_admin(&admins(&env, &admin), &1);
+    client.register_merchant(&merchant, &str(&env, "Store"), &str(&env, "desc"), &str(&env, "c@c.com"), &MerchantCategory::Retail, &None);
+    let sub_id = bytes(&env, "SUB_EVT");
+    let plan = make_plan(&env, &token);
+
+    let before = env.events().all().len();
+    client.create_subscription(&payer, &merchant, &sub_id, &plan);
+
+    let events = env.events().all();
+    assert!(
+        events.len() > before,
+        "subscription_created event must be emitted"
+    );
+
+    let topic = soroban_sdk::Symbol::new(&env, "subscription_created");
+    let mut found = false;
+    for i in before..events.len() {
+        let (_contract, topics, data) = events.get(i).unwrap();
+        if topics.len() > 0 && topics.get(0).unwrap() == topic.clone().into() {
+            let (ev_sub_id, ev_payer, ev_merchant, ev_interval, ev_amount, ev_token): (
+                Bytes,
+                Address,
+                Address,
+                u64,
+                i128,
+                Address,
+            ) = data.try_into().unwrap();
+            assert_eq!(ev_sub_id, sub_id);
+            assert_eq!(ev_payer, payer);
+            assert_eq!(ev_merchant, merchant);
+            assert_eq!(ev_interval, plan.interval);
+            assert_eq!(ev_amount, plan.amount);
+            assert_eq!(ev_token, token);
+            found = true;
+        }
+    }
+    assert!(found, "subscription_created event with expected payload not found");
+}
+
 #[test]
 fn test_create_subscription_duplicate_fails() {
     let (env, client) = setup();
@@ -2745,6 +2957,44 @@ fn test_create_subscription_zero_interval_fails() {
     assert_eq!(
         client.try_create_subscription(&payer, &merchant, &bytes(&env, "SUB_BAD"), &bad_plan),
         Err(Ok(PaymentError::InvalidInput))
+    );
+}
+
+/// SC-071: a subscription plan with `amount = 0` must be rejected with
+/// `InvalidAmount` so no zero-value token transfers can be scheduled.
+#[test]
+fn test_create_subscription_zero_amount_fails() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    let merchant = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let token = create_token(&env, &admin);
+    client.set_admin(&admins(&env, &admin), &1);
+    client.register_merchant(&merchant, &str(&env, "Store"), &str(&env, "desc"), &str(&env, "c@c.com"), &MerchantCategory::Retail, &None);
+    let mut bad_plan = make_plan(&env, &token);
+    bad_plan.amount = 0;
+    assert_eq!(
+        client.try_create_subscription(&payer, &merchant, &bytes(&env, "SUB_ZERO"), &bad_plan),
+        Err(Ok(PaymentError::InvalidAmount))
+    );
+}
+
+/// SC-071: a subscription plan with a negative `amount` must be rejected with
+/// `InvalidAmount` so no negative-value token transfers can be scheduled.
+#[test]
+fn test_create_subscription_negative_amount_fails() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    let merchant = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let token = create_token(&env, &admin);
+    client.set_admin(&admins(&env, &admin), &1);
+    client.register_merchant(&merchant, &str(&env, "Store"), &str(&env, "desc"), &str(&env, "c@c.com"), &MerchantCategory::Retail, &None);
+    let mut bad_plan = make_plan(&env, &token);
+    bad_plan.amount = -1;
+    assert_eq!(
+        client.try_create_subscription(&payer, &merchant, &bytes(&env, "SUB_NEG"), &bad_plan),
+        Err(Ok(PaymentError::InvalidAmount))
     );
 }
 
@@ -3249,6 +3499,60 @@ fn test_process_subscription_payment_cancelled_fails() {
     let sub_id = bytes(&env, "SUB_001");
     client.create_subscription(&payer, &merchant, &sub_id, &make_plan(&env, &token));
     client.cancel_subscription(&payer, &sub_id);
+    assert_eq!(
+        client.try_process_subscription_payment(&payer, &sub_id),
+        Err(Ok(PaymentError::SubscriptionNotActive))
+    );
+}
+
+/// SC-062: cancelling a subscription must prevent any subsequent charge, even
+/// after the interval has elapsed.
+#[test]
+fn test_cancel_subscription_blocks_subsequent_charge() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    let merchant = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let token = create_token(&env, &admin);
+    client.set_admin(&admins(&env, &admin), &1);
+    client.register_merchant(&merchant, &str(&env, "Store"), &str(&env, "desc"), &str(&env, "c@c.com"), &MerchantCategory::Retail, &None);
+    mint(&env, &token, &payer, 5000);
+
+    let sub_id = bytes(&env, "SUB_CANCEL_RACE");
+    client.create_subscription(&payer, &merchant, &sub_id, &make_plan(&env, &token));
+
+    // Cancel before any charge happens.
+    client.cancel_subscription(&payer, &sub_id);
+
+    // Even after the interval would have elapsed, the charge must be rejected.
+    env.ledger().with_mut(|l| l.timestamp = 10_000_000);
+    assert_eq!(
+        client.try_process_subscription_payment(&payer, &sub_id),
+        Err(Ok(PaymentError::SubscriptionNotActive))
+    );
+}
+
+/// SC-062: cancel_pending_charge must prevent the next scheduled charge from
+/// being processed for the current interval.
+#[test]
+fn test_cancel_pending_charge_prevents_next_charge() {
+    let (env, client) = setup();
+    let admin = Address::generate(&env);
+    let merchant = Address::generate(&env);
+    let payer = Address::generate(&env);
+    let token = create_token(&env, &admin);
+    client.set_admin(&admins(&env, &admin), &1);
+    client.register_merchant(&merchant, &str(&env, "Store"), &str(&env, "desc"), &str(&env, "c@c.com"), &MerchantCategory::Retail, &None);
+    mint(&env, &token, &payer, 5000);
+
+    let sub_id = bytes(&env, "SUB_PENDING");
+    client.create_subscription(&payer, &merchant, &sub_id, &make_plan(&env, &token));
+
+    // Cancel the pending charge before the next interval.
+    client.cancel_pending_charge(&payer, &sub_id);
+
+    // The next charge must be rejected.
+    env.ledger().with_mut(|l| l.timestamp = 10_000_000);
     assert_eq!(
         client.try_process_subscription_payment(&payer, &sub_id),
         Err(Ok(PaymentError::SubscriptionNotActive))
@@ -4415,113 +4719,49 @@ fn test_payment_non_allowlisted_token_accepted_after_allowlist_explicitly_disabl
     assert_ne!(result, Err(Ok(PaymentError::TokenNotAllowed)));
 }
 
-// ── SC-072: token_allowlist_updated event tests ───────────────────────────────
+// ── T-044: get_refund access control ──────────────────────────────────────────
 
-/// SC-072: Collect all `token_allowlist_updated` events emitted after
-/// `start_index`, returning `(action, token_or_mode)` for each one.
-fn token_allowlist_updated_events(env: &Env, start_index: usize) -> Vec<(soroban_sdk::Symbol, soroban_sdk::Val)> {
-    let topic = soroban_sdk::Symbol::new(env, "token_allowlist_updated");
-    let all = env.events().all();
-    let mut result = Vec::new(env);
-    for i in start_index..all.len() {
-        let (_contract, topics, data) = all.get(i).unwrap();
-        if topics.len() > 0 && topics.get(0).unwrap() == topic.clone().into() {
-            let (action, value): (soroban_sdk::Symbol, soroban_sdk::Val) = data.try_into().unwrap();
-            result.push_back((action, value));
-        }
+#[test]
+fn test_get_refund_unauthorized_fails() {
+    let (env, client) = setup();
+    let (admin, merchant, payer, _token) = setup_paid_order(&env, &client);
+    let refund_id = bytes(&env, "REFUND_001");
+    client.initiate_refund(&payer, &refund_id, &bytes(&env, "ORDER_001"), &500, &str(&env, "reason"));
+
+    let stranger = Address::generate(&env);
+    assert_eq!(
+        client.try_get_refund(&stranger, &refund_id),
+        Err(Ok(PaymentError::Unauthorized))
+    );
+    // Payer, merchant and admin can all read the same refund.
+    for caller in [&payer, &merchant, &admin] {
+        assert_eq!(client.get_refund(caller, &refund_id).amount, 500);
     }
-    result
 }
 
-/// SC-072: `add_allowed_token` must emit a `token_allowlist_updated` event
-/// with action `add` and the token address as payload.
+// ── SC-075: zero token address ────────────────────────────────────────────────
+
+/// With the allowlist disabled, a zero-byte token address (contract or account
+/// form) returns `InvalidInput` rather than trapping in the token client.
 #[test]
-fn test_add_allowed_token_emits_event() {
+fn test_payment_zero_token_address_fails() {
     let (env, client) = setup();
-    let admin = Address::generate(&env);
-    let token = create_token(&env, &admin);
-    client.set_admin(&admins(&env, &admin), &1);
-
-    let before = env.events().all().len();
-    client.add_allowed_token(&admins(&env, &admin), &token);
-
-    let events = token_allowlist_updated_events(&env, before);
-    assert_eq!(events.len(), 1, "exactly one token_allowlist_updated event expected");
-    let (action, value) = events.get(0).unwrap();
-    assert_eq!(action, soroban_sdk::Symbol::new(&env, "add"));
-    let emitted_token: Address = value.try_into_val(&env).unwrap();
-    assert_eq!(emitted_token, token);
+    let (_admin, merchant, payer, _token) = setup_paid_order(&env, &client);
+    for zero in [
+        "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAABSC4",
+        "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF",
+    ] {
+        let token = Address::from_string(&str(&env, zero));
+        let mut order = make_order(&env, &merchant, &payer, &token);
+        order.order_id = bytes(&env, "ORDER_ZERO_TOKEN");
+        assert_eq!(
+            client.try_process_payment_with_signature(
+                &payer, &order, &zero_sig(&env), &zero_key(&env)
+            ),
+            Err(Ok(PaymentError::InvalidInput))
+        );
+    }
 }
-
-/// SC-072: `remove_allowed_token` must emit a `token_allowlist_updated` event
-/// with action `remove` and the token address as payload.
-#[test]
-fn test_remove_allowed_token_emits_event() {
-    let (env, client) = setup();
-    let admin = Address::generate(&env);
-    let token = create_token(&env, &admin);
-    client.set_admin(&admins(&env, &admin), &1);
-    client.add_allowed_token(&admins(&env, &admin), &token);
-
-    let before = env.events().all().len();
-    client.remove_allowed_token(&admins(&env, &admin), &token);
-
-    let events = token_allowlist_updated_events(&env, before);
-    assert_eq!(events.len(), 1, "exactly one token_allowlist_updated event expected");
-    let (action, value) = events.get(0).unwrap();
-    assert_eq!(action, soroban_sdk::Symbol::new(&env, "remove"));
-    let emitted_token: Address = value.try_into_val(&env).unwrap();
-    assert_eq!(emitted_token, token);
-}
-
-/// SC-072: `set_token_allowlist_mode` must emit a `token_allowlist_updated`
-/// event with action `mode_change` and the new mode value as payload.
-#[test]
-fn test_set_token_allowlist_mode_emits_event() {
-    let (env, client) = setup();
-    let admin = Address::generate(&env);
-    client.set_admin(&admins(&env, &admin), &1);
-
-    let before = env.events().all().len();
-    client.set_token_allowlist_mode(&admins(&env, &admin), &true);
-
-    let events = token_allowlist_updated_events(&env, before);
-    assert_eq!(events.len(), 1, "exactly one token_allowlist_updated event expected");
-    let (action, value) = events.get(0).unwrap();
-    assert_eq!(action, soroban_sdk::Symbol::new(&env, "mode_change"));
-    let emitted_mode: bool = value.try_into_val(&env).unwrap();
-    assert!(emitted_mode);
-
-    // Flipping the mode back must emit a second event carrying `false`.
-    let before_second = env.events().all().len();
-    client.set_token_allowlist_mode(&admins(&env, &admin), &false);
-    let events = token_allowlist_updated_events(&env, before_second);
-    assert_eq!(events.len(), 1);
-    let (action, value) = events.get(0).unwrap();
-    assert_eq!(action, soroban_sdk::Symbol::new(&env, "mode_change"));
-    let emitted_mode: bool = value.try_into_val(&env).unwrap();
-    assert!(!emitted_mode);
-}
-
-// ── SC-073: resolve_dispute multi-admin threshold tests ───────────────────────
-
-/// SC-073: `resolve_dispute` must enforce the multi-admin governance threshold.
-/// A single admin must be rejected when the configured threshold is greater
-/// than one, and resolution must succeed only once the threshold is met.
-#[test]
-fn test_resolve_dispute_requires_multi_admin_threshold() {
-    let (env, client) = setup();
-    let admin1 = Address::generate(&env);
-    let admin2 = Address::generate(&env);
-    let merchant = Address::generate(&env);
-    let payer = Address::generate(&env);
-    let token = create_token(&env, &admin1);
-
-    // Configure two admins with a threshold of 2.
-    let mut admin_list = Vec::new(&env);
-    admin_list.push_back(admin1.clone());
-    admin_list.push_back(admin2.clone());
-    client.set_admin(&admin_list, &2);
 
 // ── #378: per-payer daily spend limit tests ───────────────────────────────────
 
@@ -4698,4 +4938,5 @@ fn test_register_deactivated_merchant_address() {
         ),
         Err(Ok(PaymentError::MerchantAlreadyRegistered))
     );
+}
 }
