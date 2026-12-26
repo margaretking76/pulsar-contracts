@@ -8,6 +8,7 @@ import { WalletReconnectPrompt } from "./WalletReconnectPrompt";
 import { fetchPayerHistory } from "../contract";
 import type { PaymentRecord, PaymentFilter } from "../contract";
 import { ErrorBoundary } from "./ErrorBoundary";
+import { EmptyList } from "./EmptyState/EmptyList";
 
 const PAGE_SIZE = 20;
 const STATUSES = ["Any", "Completed", "PartiallyRefunded", "FullyRefunded"] as const;
@@ -178,6 +179,16 @@ function PayerDashboardContent() {
   return (
     <div style={{ maxWidth: 1100, margin: "0 auto", padding: 24, fontFamily: "system-ui, sans-serif" }}>
       <h1 style={{ marginBottom: 4 }}>Pulsar — Payer Dashboard</h1>
+      <p style={{ marginTop: 0, marginBottom: 16 }}>
+        <a
+          href="docs/PAYER_GUIDE.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          style={{ color: "#6366f1", fontWeight: 600, textDecoration: "underline" }}
+        >
+          Need help? Read the Payer Guide
+        </a>
+      </p>
 
       {/* Reconnect prompt — shown when wallet session expires */}
       {showReconnectPrompt && (
@@ -223,7 +234,11 @@ function PayerDashboardContent() {
 
           {fetchError && <ErrorMessage message={fetchError} />}
 
-          <PaymentTable records={records} loading={loading} />
+          {!loading && !fetchError && records.length === 0 ? (
+            <EmptyList resourceName="payments" />
+          ) : (
+            <PaymentTable records={records} loading={loading} />
+          )}
 
           <div style={{ display: "flex", gap: 12, marginTop: 16, alignItems: "center" }}>
             <button

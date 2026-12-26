@@ -19,6 +19,39 @@ const WATCHED_EVENTS = new Set([
 ]);
 
 const MAX_CONSECUTIVE_FAILURES = 3;
+const DEFAULT_MAX_CONCURRENT_DELIVERIES = 10;
+
+function getMaxConcurrentDeliveries(): number {
+  const raw = process.env.MAX_CONCURRENT_DELIVERIES;
+  if (!raw) return DEFAULT_MAX_CONCURRENT_DELIVERIES;
+  const parsed = Number.parseInt(raw, 10);
+  if (!Number.isFinite(parsed) || parsed < 1) {
+    return DEFAULT_MAX_CONCURRENT_DELIVERIES;
+  }
+  return parsed;
+}
+
+async function deliverInBatches(
+  hooks: ReturnType<typeof allWebhooks>,
+  payload: WebhookPayload,
+  requestId: string
+): Promise<void> {
+  const batchSize = getMaxConcurrentDeliveries();
+  for (let i = 0; i < hooks.length; i += batchSize) {
+    const batch = hooks.slice(i, i + batchSize);
+    const results = await Promise.allSettled(
+      batch.map((hook) => deliver(hook.url, payload, requestId))
+    );
+    results.forEach((result, idx) => {
+      if (result.status === "rejected") {
+        console.error(
+          `[listener] Webhook delivery failed for ${batch[idx].url}:`,
+          result.reason
+        );
+      }
+    });
+  }
+}
 
 export interface ListenerOptions {
   /** Override the RPC server (used for testing). */
@@ -41,7 +74,7 @@ export async function startListener(
   contractId: string,
   pollIntervalMs = 5_000,
   options: ListenerOptions = {}
-): Promise<void> {
+): Promise<{ stop(): void }> {
   const server = options.server ?? new rpc.Server(rpcUrl);
   const alert = options.onAlert ?? defaultAlert;
   let latestLedger = 0;
@@ -103,8 +136,11 @@ export async function startListener(
           (h) => !merchantAddress || h.merchantAddress === merchantAddress
         );
 
+        const requestId = randomUUID();
         for (const hook of hooks) {
-          deliver(hook.url, payload, requestId).catch(() => {});
+          deliver(hook.merchantAddress, hook.url, payload, requestId).catch((err) =>
+            console.error(`[listener] Delivery failed for ${hook.merchantAddress}:`, err),
+          );
         }
       }
     } catch (err) {

@@ -15,6 +15,19 @@ contract.
 Work through this list before touching mainnet. Do not skip items because
 "it worked on testnet."
 
+This list is the reference; live status is tracked in a pinned issue:
+
+1. A maintainer opens an issue from the **Mainnet deployment checklist**
+   template, assigns an owner to each item, and pins it. The
+   `mainnet-checklist` label must exist in the repository.
+2. Owners tick items as they finish. Close the issue as completed once all are
+   ticked.
+3. Run `gh workflow run mainnet-gate.yml` and deploy only if it passes. Any
+   future automated mainnet deploy job must call this workflow and depend on it
+   through `needs`.
+
+Keep the template and this list in sync when changing either.
+
 - [ ] **Security audit / review completed.** See
       [`docs/security-audit.md`](security-audit.md) for the project's audit
       status; do not deploy unaudited changes straight to mainnet.
@@ -22,6 +35,9 @@ Work through this list before touching mainnet. Do not skip items because
       size gate (`cargo build --release` artifact under 100 KB — see
       [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)) and
       `cargo audit` / `cargo deny`.
+- [ ] **Resource budgets measured for this exact WASM** and all below 80% of the
+      live network limits, following
+      [`docs/RESOURCE_BUDGETS.md`](RESOURCE_BUDGETS.md).
 - [ ] **Admin key(s) generated on hardware the deploying operator controls**,
       never reused from testnet or from any other project. See
       [Key generation](#1-key-generation) below.
@@ -115,7 +131,45 @@ for the tag you are deploying, or follow
 [`docs/reproducible-builds.md`](reproducible-builds.md) to rebuild
 byte-for-byte and compare hashes yourself.
 
-Deploy to the public network:
+#### Upgrade vs. fresh deploy
+
+Before deploying, decide whether you are **upgrading an existing contract
+instance** or **deploying a fresh one**. The rule is:
+
+- **A contract ID is already recorded** (in your runbook, a secrets manager,
+  or the `CONTRACT_ID` GitHub Actions variable used by the automated
+  testnet/staging deploys): upload the new WASM and upgrade the existing
+  instance in place with `stellar contract deploy --upgrade-to`. This
+  preserves all historical state (admins, allowlists, merchant tiers,
+  payment records) and keeps the same contract address for integrators.
+- **No contract ID is recorded** (first deployment, or the previous instance
+  was intentionally retired): deploy a fresh instance. This creates a new
+  contract address and starts from empty state, so it requires re-running
+  [Step 4](#4-initialise) (`set_admin` and any allowlist configuration).
+
+Never deploy a fresh instance when a live contract ID exists unless you have
+explicitly decided to abandon the old instance's state — a fresh deploy
+silently orphans the previous contract's history and forces every integrator
+to switch addresses.
+
+Upload the new WASM and upgrade the existing instance:
+
+```bash
+# Upload the new WASM and capture its hash
+WASM_HASH=$(stellar contract upload \
+  --wasm target/wasm32-unknown-unknown/release/payment_processing_contract.wasm \
+  --source-account mainnet-deployer \
+  --network public)
+
+# Upgrade the existing contract instance in place (state is preserved)
+stellar contract deploy \
+  --wasm-hash "$WASM_HASH" \
+  --source-account mainnet-deployer \
+  --network public \
+  --upgrade-to "$CONTRACT_ID"
+```
+
+If no contract ID exists yet, deploy a fresh instance instead:
 
 ```bash
 stellar contract deploy \
@@ -129,6 +183,10 @@ This prints a contract address starting with `C`. Save it immediately:
 ```bash
 export CONTRACT_ID="<address printed above>"
 ```
+
+After an upgrade, `set_admin` does **not** need to be called again — the
+existing admin configuration and all other contract state are retained. Skip
+to [Step 5](#5-verify) to confirm the new version is live.
 
 ### 4. Initialise
 
@@ -304,6 +362,8 @@ docker compose up -d
 ```
 
 Notes for production:
+- Set `LOG_FORMAT=json` on each service and ship logs to an aggregator; see the
+  [logging guide](LOGGING.md).
 - The `build: !reset null` lines disable the base file's local build context
   so Compose only ever pulls the pinned image. If your Compose version does
   not support `!reset`, remove the `build:` keys from the base file or run
@@ -316,6 +376,73 @@ Notes for production:
 - To roll back, change `RELEASE_TAG` to the previous release and re-run
   `docker compose pull && docker compose up -d`.
 
+### Admin API IP allowlist (`ADMIN_ALLOWED_IPS`)
+
+The admin API endpoints (`/admin/dlq`, merchant deactivation, analytics) are
+protected by an IP allowlist middleware. By default the middleware is
+**allow-all in development** and **deny-all in production** unless
+`ADMIN_ALLOWED_IPS` is configured — so a production deployment that does not
+set this variable will reject every admin request with HTTP `403 Forbidden`.
+
+Set `ADMIN_ALLOWED_IPS` to a comma-separated list of IP addresses and/or CIDR
+ranges that are permitted to reach the admin endpoints (for example your
+office egress IPs, a VPN subnet, or a bastion host):
+
+```bash
+# .env — restrict admin endpoints to known management ranges
+ADMIN_ALLOWED_IPS=203.0.113.10,203.0.113.0/24,10.8.0.0/16
+```
+
+Add the variable to the services that expose admin endpoints in your
+`docker-compose.override.yml`:
+
+```yaml
+services:
+  indexer:
+    environment:
+      ADMIN_ALLOWED_IPS: ${ADMIN_ALLOWED_IPS:?set ADMIN_ALLOWED_IPS in production}
+```
+
+Notes:
+- Requests from any IP not matching the allowlist receive HTTP `403`.
+- Prefer routing admin traffic over a VPN and allowlisting only the VPN
+  subnet rather than individual public IPs.
+- Leave `ADMIN_ALLOWED_IPS` unset only in local development, where the
+  middleware defaults to allow-all. In production, always set it explicitly
+  (the `${VAR:?}` syntax above makes Compose fail fast if it is missing).
+- If you terminate TLS at a reverse proxy, ensure the proxy forwards the
+  original client IP (e.g. `X-Forwarded-For`) so the allowlist can evaluate
+  the real caller address.
+
+## Access logs (API and analytics services)
+
+The `api` and `analytics-service` services use
+[`morgan`](https://github.com/expressjs/morgan) as HTTP request-logging
+middleware. No extra configuration is required to enable it, but the format
+depends on `NODE_ENV`:
+
+| `NODE_ENV` | Morgan format | Output |
+| --- | --- | --- |
+| `production` | `combined` (Apache-style: remote address, timestamp, method, URL, status, response size, referrer, user agent) | stdout |
+| anything else (e.g. `development`) | `dev` (concise, colourised status/method/response-time line) | stdout |
+
+- **Output goes to stdout**, not to a file. The container runtime (Docker,
+  Kubernetes, systemd, etc.) captures stdout and forwards it to your log
+  aggregator, so `docker compose logs -f api` / `docker compose logs -f
+  analytics-service` shows the same stream that ships to your log pipeline.
+  Do not add file-based log rotation for these services; configure retention
+  in the aggregator instead.
+- **Set `NODE_ENV=production`** in the production override so the full
+  `combined` format is emitted. Leaving it unset falls back to the terse
+  `dev` format, which omits the fields (remote address, user agent, referrer)
+  most useful for auditing.
+- **Secrets are redacted.** Request URLs are logged with sensitive query
+  parameters (e.g. `token`, `access_token`, `api_key`, `secret`,
+  `signature`) replaced by `[REDACTED]`, and `Authorization` / `Cookie`
+  headers are never included in the log line. Do not add custom log
+  middleware that echoes raw headers or request bodies, and never log
+  environment variables or webhook signing secrets.
+
 ## See also
 
 - [`README.md`](../README.md) — local/testnet setup, environment seeding,
@@ -324,6 +451,9 @@ Notes for production:
 - [`docs/reproducible-builds.md`](reproducible-builds.md) — rebuilding the
   WASM byte-for-byte to verify what was deployed.
 - [`docs/security-audit.md`](security-audit.md) — audit status and scope.
+- [`docs/SLA.md`](SLA.md) — service-level targets (uptime, maintenance
+  windows, incident response, data retention) and the self-hosted vs.
+  hosted/managed distinction.
 - [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) — the
   `deploy-staging` (Futurenet) and `deploy-testnet` jobs this guide's
   mainnet flow mirrors (staging and testnet deploys are automated in CI;

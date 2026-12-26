@@ -44,6 +44,28 @@ The following source files are in scope:
 - **Integer arithmetic** — overflow/underflow in amount calculations
 - **Access control** — admin, merchant, and payer permission boundaries
 - **Replay protection** — duplicate order ID and refund ID prevention
+- **Token allowlist events** — on-chain visibility of allowlist mutations (see below)
+
+### Token Allowlist Events (SC-072)
+
+The token allowlist is mutated by `add_allowed_token`, `remove_allowed_token`, and
+`set_token_allowlist_mode`. Each of these privileged functions emits a
+`token_allowlist_updated` contract event so that the indexer, monitoring, and audit
+systems can observe allowlist changes on-chain.
+
+| Action | Emitted by | Payload |
+|---|---|---|
+| `add` | `add_allowed_token` | `action = add`, `token` = address of the newly allowed token |
+| `remove` | `remove_allowed_token` | `action = remove`, `token` = address of the removed token |
+| `mode_change` | `set_token_allowlist_mode` | `action = mode_change`, `mode` = new allowlist mode value |
+
+The event is part of the indexer's watched event set. Auditors should verify that:
+
+- Every allowlist mutation path emits exactly one event, after the state change is committed.
+- The event payload accurately reflects the persisted allowlist state (token address or mode value).
+- No allowlist mutation can occur without a corresponding event (no silent state changes).
+- Event emission does not leak sensitive data and cannot be triggered by unauthorised callers.
+=======
 
 ---
 
@@ -79,6 +101,17 @@ Soroban's VM enforces additional constraints that limit re-entrancy beyond CEI:
 ### Security sign-off
 
 This analysis covers SC-011. A full independent security audit (SEC-001) is still required before mainnet deployment. The audit scope must include re-entrancy scenarios with malicious token contracts.
+
+---
+
+## Amount Substitution (SC-079)
+
+When a merchant has a registered signing key, `process_payment_with_signature` verifies the ed25519 signature over the XDR encoding of the **entire** `PaymentOrder`: `order_id`, `merchant_address`, `payer`, `token`, `amount`, `description`, `expires_at` and `metadata`. An order signed for `amount = 100` and submitted with `amount = 200` produces a different payload, so verification fails before any state is written or tokens move. The same holds for every other field.
+
+- **Error reporting:** the host function `ed25519_verify` aborts the invocation on a mismatch. Callers see a host error, not `PaymentError::InvalidSignature`, and cannot tell a modified order from a forged signature.
+- **Unsigned merchants:** if a merchant has no signing key (or an all-zero key), no signature is checked. Those payments rely only on the payer's `require_auth`, so this protection does not apply.
+
+Tests: `src/signature_tamper_tests.rs` covers the amount case and a property test that modifies each field in turn.
 
 ---
 

@@ -287,6 +287,23 @@ pub struct AdminConfig {
     pub threshold: u32,
 }
 
+// ── Token allowlist ───────────────────────────────────────────────────────────
+
+/// Action performed on the token allowlist (SC-072).
+///
+/// Emitted as part of the `token_allowlist_updated` event so the indexer and
+/// audit systems can distinguish additions, removals and mode changes.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum TokenAllowlistAction {
+    /// A token was added to the allowlist (`add_allowed_token`).
+    Add,
+    /// A token was removed from the allowlist (`remove_allowed_token`).
+    Remove,
+    /// The allowlist mode was toggled (`set_token_allowlist_mode`).
+    ModeChange,
+}
+
 // ── Subscription ──────────────────────────────────────────────────────────────
 
 /// Defines the recurring payment terms for a subscription.
@@ -329,6 +346,21 @@ pub struct SubscriptionState {
     pub created_at: u64,
     /// Ledger timestamp of the most recent successful payment (0 if none yet).
     pub last_charged_at: u64,
+}
+
+/// Payload emitted with the `subscription_created` event (SC-061).
+///
+/// Carries the identifying and plan details of a newly created subscription so
+/// off-chain indexers can track new sign-ups without querying contract state.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SubscriptionCreatedEvent {
+    pub subscription_id: Bytes,
+    pub payer: Address,
+    pub merchant: Address,
+    pub interval: u64,
+    pub amount: i128,
+    pub token: Address,
 }
 
 // ── Storage keys ──────────────────────────────────────────────────────────────
